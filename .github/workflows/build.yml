@@ -74,13 +74,13 @@ jobs:
           FOUND_ENTRY=false
           for dex in /tmp/apk_dex/classes*.dex; do
             "$DEXDUMP" -d "$dex" > /tmp/dex_dump.txt
-            if grep -q "com\.mahanytt\.decimalbattery\.core\.ModuleStatus\.isModuleActive:()Z" /tmp/dex_dump.txt; then
+            if grep -Fq "com.mahanytt.decimalbattery.core.ModuleStatus.isModuleActive:()Z" /tmp/dex_dump.txt; then
               FOUND_METHOD=true
             fi
-            if grep -q "invoke-static.*Lcom/mahanytt/decimalbattery/core/ModuleStatus;\.isModuleActive:()Z" /tmp/dex_dump.txt; then
+            if grep -Eq "invoke-static.*Lcom/mahanytt/decimalbattery/core/ModuleStatus;\.isModuleActive:\(\)Z" /tmp/dex_dump.txt; then
               FOUND_CALLER=true
             fi
-            if grep -q "Lcom/mahanytt/decimalbattery/xposed/DecimalBatteryEntry;" /tmp/dex_dump.txt; then
+            if grep -Fq "Lcom/mahanytt/decimalbattery/xposed/DecimalBatteryEntry;" /tmp/dex_dump.txt; then
               FOUND_ENTRY=true
             fi
           done
@@ -95,7 +95,8 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             LABEL="${GITHUB_REF_NAME}"
           else
-            VER=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build/gradle.kts | head -n 1)
+            VER=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1 || true)
+            VER="${VER:-1.1.0}"
             LABEL="v${VER}-${GITHUB_SHA::7}"
           fi
           cp app/build/outputs/apk/release/app-release.apk "dist/DecimalBattery-${LABEL}-release.apk"
