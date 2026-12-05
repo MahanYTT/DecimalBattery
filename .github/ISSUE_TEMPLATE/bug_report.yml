@@ -1,0 +1,37 @@
+name: Bug Report
+description: Report a UI glitch, Xposed hook issue, or crash in Decimal Battery
+title: "[Bug]: "
+labels: [ "bug" ]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please attach the output from **Decimal Battery -> SYSTEM -> Copy Diagnostic Report (Markdown)**.
+  - type: input
+    id: device
+    attributes:
+      label: Device Model & ROM
+      placeholder: e.g., Galaxy S26 Ultra (SM-S948B) / One UI 9 Android 17
+    validations:
+      required: true
+  - type: input
+    id: root_xposed
+    attributes:
+      label: Root Manager & Xposed Framework
+      placeholder: e.g., KernelSU 3.4.2 + Vector v2.2 / LSPosed
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the expected vs. actual behavior and which surface was affected (Status Bar, Lock Screen, AOD, Settings).
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic Report & Vector/LSPosed Logs
+      render: markdown
+    validations:
+      required: false

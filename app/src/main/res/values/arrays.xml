@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <item>com.android.systemui</item>
+        <item>com.samsung.android.app.aodservice</item>
+        <item>com.android.settings</item>
+        <item>com.samsung.android.lool</item>
+    </string-array>
+</resources>

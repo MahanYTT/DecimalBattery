@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer battery pill chassis within 24..84 adaptive safe zone -->
+    <path
+        android:fillColor="#1B1B1F"
+        android:pathData="M31,41 L71,41 A9,9 0 0,1 80,50 L80,58 A9,9 0 0,1 71,67 L31,67 A9,9 0 0,1 22,58 L22,50 A9,9 0 0,1 31,41 Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#3A3A42" />
+    <!-- Terminal cap -->
+    <path
+        android:fillColor="#C8FF32"
+        android:pathData="M82.5,49 L84,49 A2,2 0 0,1 86,51 L86,57 A2,2 0 0,1 84,59 L82.5,59 Z" />
+    <!-- Signal Volt active fill bar -->
+    <path
+        android:fillColor="#C8FF32"
+        android:pathData="M31,44 L58,44 L58,64 L31,64 A6,6 0 0,1 25,58 L25,50 A6,6 0 0,1 31,44 Z" />
+    <!-- Precision ".0" decimal motif on dark right segment -->
+    <path
+        android:fillColor="#C8FF32"
+        android:pathData="M64,57.5 A2,2 0 1,1 64,61.5 A2,2 0 1,1 64,57.5 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M71.5,48.5 A3,5.5 0 1,1 71.5,59.5 A3,5.5 0 1,1 71.5,48.5 Z"
+        android:strokeWidth="2.1"
+        android:strokeColor="#F5F5F0" />
+</vector>

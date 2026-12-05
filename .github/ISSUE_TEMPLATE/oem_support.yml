@@ -1,0 +1,32 @@
+name: OEM / ROM Support Request
+description: Request fuel-gauge or SystemUI hook support for another phone or Android skin
+title: "[OEM Support]: "
+labels: [ "enhancement", "oem-compatibility" ]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Help expand multi-OEM fuel-gauge and SystemUI hook support!
+        Run **Decimal Battery -> SYSTEM -> Copy Diagnostic Report (Markdown)** and paste it below.
+  - type: input
+    id: rom
+    attributes:
+      label: Device, Android Version & Custom Skin
+      placeholder: e.g., Pixel 10 Pro Android 17 / Xiaomi HyperOS 3 / ColorOS 16
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic Report (Markdown)
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: sysfs
+    attributes:
+      label: Readable /sys/class/power_supply Nodes (optional)
+      description: Output of `su -c 'ls -la /sys/class/power_supply/battery/'` (do not include personal serial numbers).
+      render: shell
+    validations:
+      required: false
