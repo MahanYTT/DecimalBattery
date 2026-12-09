@@ -205,9 +205,11 @@ EOF
             fi
 
             : > "${'$'}MOD/sepolicy.rule"
-            ALL_TYPES=${'$'}(printf "%s\n" ${'$'}TYPES ${'$'}DISCOVERED | sort -u)
+            APP_DOM=${'$'}(ps -AZ 2>/dev/null | sed -n 's/^[^:]*:[^:]*:\([^:[:space:]]*\):.*com\.mahanytt\.decimalbattery.*/\1/p' | head -n 1)
+            ALL_DOMS=${'$'}(printf "%s\n" platform_app_37 platform_app_36 platform_app system_app priv_app untrusted_app untrusted_app_37 untrusted_app_36 untrusted_app_35 untrusted_app_34 untrusted_app_32 untrusted_app_30 ${'$'}APP_DOM | grep -v '^$' | sort -u)
+            ALL_TYPES=${'$'}(printf "%s\n" ${'$'}TYPES ${'$'}DISCOVERED | grep -v '^$' | sort -u)
             for T in ${'$'}ALL_TYPES; do
-              for DOM in platform_app_37 platform_app_36 platform_app system_app priv_app untrusted_app untrusted_app_36 untrusted_app_32 untrusted_app_30; do
+              for DOM in ${'$'}ALL_DOMS; do
                 RULE_FILE="allow ${'$'}DOM ${'$'}T file { read open getattr }"
                 RULE_DIR="allow ${'$'}DOM ${'$'}T dir { search read open getattr }"
                 if [ -n "${'$'}KSUD" ]; then

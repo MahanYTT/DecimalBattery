@@ -148,6 +148,7 @@ object SystemUiBatteryHooks {
     // ThreadLocal marker active during SamsungBatteryMeterDrawable.draw(Canvas)
     private val activeLegacyDrawable = ThreadLocal<Any?>()
     private val savedPaintSize = ThreadLocal<Float?>()
+    private val legacyCanvasHooked = AtomicBoolean(false)
 
     fun init(lpparam: XC_LoadPackage.LoadPackageParam) {
         val cl = lpparam.classLoader
@@ -739,60 +740,10 @@ object SystemUiBatteryHooks {
     // 2. Legacy / AOD SamsungBatteryMeterDrawable + BatteryMeterView
     // -------------------------------------------------------------------------
 
-    private fun hookLegacyBatteryDrawable(cl: ClassLoader) {
+    private fun ensureLegacyCanvasHookInstalled() {
+        if (!legacyCanvasHooked.compareAndSet(false, true)) return
         runCatching {
-            val drawableCls = XposedHelpers.findClass(
-                "com.android.systemui.battery.SamsungBatteryMeterDrawable",
-                cl
-            )
-
-            // Track live instances
-            XposedBridge.hookAllConstructors(drawableCls, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    synchronized(legacyDrawables) {
-                        legacyDrawables.add(param.thisObject)
-                    }
-                }
-            })
-
-            // Widen drawable bounds on resizeDrawable()
-            XposedHelpers.findAndHookMethod(drawableCls, "resizeDrawable", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    val cfg = XposedConfig.get()
-                    if (!cfg.enabled || !cfg.statusBarEnabled) return
-                    val drawable = param.thisObject as? Drawable ?: return
-                    val origW = XposedHelpers.getIntField(drawable, "intrinsicWidth")
-                    val origH = XposedHelpers.getIntField(drawable, "intrinsicHeight")
-                    if (origW <= 0 || origH <= 0) return
-
-                    var boost = cfg.pillWidthBoostPct / 100f
-                    if (cfg.decimalPlaces >= 2) boost += 0.16f
-                    val newW = (origW * (1f + boost)).roundToInt()
-                    XposedHelpers.setIntField(drawable, "intrinsicWidth", newW)
-                    drawable.setBounds(0, 0, newW, origH)
-                }
-            })
-
-            // Mark ThreadLocal during draw(Canvas)
-            XposedHelpers.findAndHookMethod(
-                drawableCls,
-                "draw",
-                Canvas::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val cfg = XposedConfig.get()
-                        if (cfg.enabled && cfg.statusBarEnabled) {
-                            activeLegacyDrawable.set(param.thisObject)
-                        }
-                    }
-
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        activeLegacyDrawable.remove()
-                    }
-                }
-            )
-
-            // Intercept Canvas.drawText ONLY while inside SamsungBatteryMeterDrawable.draw
+            // Intercept Canvas.drawText ONLY once a legacy SamsungBatteryMeterDrawable exists
             XposedHelpers.findAndHookMethod(
                 Canvas::class.java,
                 "drawText",
@@ -842,6 +793,66 @@ object SystemUiBatteryHooks {
                             savedPaintSize.remove()
                             (param.args[3] as? Paint)?.textSize = saved
                         }
+                    }
+                }
+            )
+            XposedBridge.log("$TAG: Lazily installed legacy Canvas.drawText hook")
+        }.onFailure {
+            legacyCanvasHooked.set(false)
+            XposedBridge.log("$TAG: Lazy Canvas.drawText hook failed: ${it.message}")
+        }
+    }
+
+    private fun hookLegacyBatteryDrawable(cl: ClassLoader) {
+        runCatching {
+            val drawableCls = XposedHelpers.findClass(
+                "com.android.systemui.battery.SamsungBatteryMeterDrawable",
+                cl
+            )
+
+            // Track live instances & lazily arm Canvas.drawText hook only if legacy drawable is actually used
+            XposedBridge.hookAllConstructors(drawableCls, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    ensureLegacyCanvasHookInstalled()
+                    synchronized(legacyDrawables) {
+                        legacyDrawables.add(param.thisObject)
+                    }
+                }
+            })
+
+            // Widen drawable bounds on resizeDrawable()
+            XposedHelpers.findAndHookMethod(drawableCls, "resizeDrawable", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val cfg = XposedConfig.get()
+                    if (!cfg.enabled || !cfg.statusBarEnabled) return
+                    val drawable = param.thisObject as? Drawable ?: return
+                    val origW = XposedHelpers.getIntField(drawable, "intrinsicWidth")
+                    val origH = XposedHelpers.getIntField(drawable, "intrinsicHeight")
+                    if (origW <= 0 || origH <= 0) return
+
+                    var boost = cfg.pillWidthBoostPct / 100f
+                    if (cfg.decimalPlaces >= 2) boost += 0.16f
+                    val newW = (origW * (1f + boost)).roundToInt()
+                    XposedHelpers.setIntField(drawable, "intrinsicWidth", newW)
+                    drawable.setBounds(0, 0, newW, origH)
+                }
+            })
+
+            // Mark ThreadLocal during draw(Canvas)
+            XposedHelpers.findAndHookMethod(
+                drawableCls,
+                "draw",
+                Canvas::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val cfg = XposedConfig.get()
+                        if (cfg.enabled && cfg.statusBarEnabled) {
+                            activeLegacyDrawable.set(param.thisObject)
+                        }
+                    }
+
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        activeLegacyDrawable.remove()
                     }
                 }
             )

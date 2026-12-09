@@ -1,9 +1,11 @@
 package com.mahanytt.decimalbattery.ui
 
+import android.app.BroadcastOptions
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -90,22 +92,41 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private val HOOKED_TARGET_PACKAGES = arrayOf(
+    "com.android.systemui",
+    "com.android.settings",
+    "com.samsung.android.app.aodservice",
+    "com.samsung.android.lool"
+)
+
 private fun broadcastConfig(context: Context, s: DecimalBatterySettings) {
-    val intent = Intent(BatteryConfig.ACTION_SETTINGS_CHANGED).apply {
-        putExtra(BatteryConfig.KEY_ENABLED, s.enabled)
-        putExtra(BatteryConfig.KEY_DECIMAL_PLACES, s.decimalPlaces)
-        putExtra(BatteryConfig.KEY_STATUS_BAR, s.statusBarEnabled)
-        putExtra(BatteryConfig.KEY_LOCK_SCREEN, s.lockScreenEnabled)
-        putExtra(BatteryConfig.KEY_AOD, s.aodEnabled)
-        putExtra(BatteryConfig.KEY_SETTINGS_UI, s.settingsEnabled)
-        putExtra(BatteryConfig.KEY_PILL_WIDTH_BOOST, s.pillWidthBoostPct)
-        putExtra(BatteryConfig.KEY_PILL_TEXT_SCALE, s.pillTextScalePct)
-        putExtra(BatteryConfig.KEY_UPDATE_INTERVAL, s.updateIntervalMs)
-        putExtra(BatteryConfig.KEY_CAPACITY_MAX, s.fallbackCapacityMax)
-        putExtra(BatteryConfig.KEY_KEEP_HUNDRED_CLEAN, s.keepHundredClean)
-        putExtra(BatteryConfig.KEY_USE_COMMA_DECIMAL, s.useCommaDecimal)
+    val shareOpts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
+    } else {
+        null
     }
-    context.sendBroadcast(intent)
+    for (targetPkg in HOOKED_TARGET_PACKAGES) {
+        val intent = Intent(BatteryConfig.ACTION_SETTINGS_CHANGED).apply {
+            setPackage(targetPkg)
+            putExtra(BatteryConfig.KEY_ENABLED, s.enabled)
+            putExtra(BatteryConfig.KEY_DECIMAL_PLACES, s.decimalPlaces)
+            putExtra(BatteryConfig.KEY_STATUS_BAR, s.statusBarEnabled)
+            putExtra(BatteryConfig.KEY_LOCK_SCREEN, s.lockScreenEnabled)
+            putExtra(BatteryConfig.KEY_AOD, s.aodEnabled)
+            putExtra(BatteryConfig.KEY_SETTINGS_UI, s.settingsEnabled)
+            putExtra(BatteryConfig.KEY_PILL_WIDTH_BOOST, s.pillWidthBoostPct)
+            putExtra(BatteryConfig.KEY_PILL_TEXT_SCALE, s.pillTextScalePct)
+            putExtra(BatteryConfig.KEY_UPDATE_INTERVAL, s.updateIntervalMs)
+            putExtra(BatteryConfig.KEY_CAPACITY_MAX, s.fallbackCapacityMax)
+            putExtra(BatteryConfig.KEY_KEEP_HUNDRED_CLEAN, s.keepHundredClean)
+            putExtra(BatteryConfig.KEY_USE_COMMA_DECIMAL, s.useCommaDecimal)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            context.sendBroadcast(intent, null, shareOpts)
+        } else {
+            context.sendBroadcast(intent)
+        }
+    }
 }
 
 @Composable

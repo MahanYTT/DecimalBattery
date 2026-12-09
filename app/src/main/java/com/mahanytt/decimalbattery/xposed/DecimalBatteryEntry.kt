@@ -30,6 +30,9 @@ class DecimalBatteryEntry : IXposedHookLoadPackage {
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(ctx: Context?, intent: Intent?) {
                         if (intent?.action != BatteryConfig.ACTION_SETTINGS_CHANGED) return
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            if (getSentFromPackage() != BatteryConfig.PACKAGE_NAME) return
+                        }
                         val cur = XposedConfig.get()
                         val updated = DecimalBatterySettings(
                             enabled = intent.getBooleanExtra(BatteryConfig.KEY_ENABLED, cur.enabled),
