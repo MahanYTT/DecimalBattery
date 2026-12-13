@@ -4,7 +4,7 @@
 
 **Real `0.01%` hardware-precision decimal battery percentages (`49.27%` / `49,2%`) across Android SystemUI, Lock Screen, Always On Display, and Settings.**
 
-Built natively for **Samsung One UI 9 (Android 17)** on **Galaxy S26 Ultra**, with multi-OEM hardware fuel-gauge probes and classic AOSP hooks.
+Built natively for **Samsung One UI 7–9 (Android 15–17)** with **`dev.flexy.pixelstatusicons` (Pixel / iOS 27 Status Icons)** compatibility, multi-OEM hardware fuel-gauge probes, and classic AOSP hooks.
 
 [![Latest Release](https://img.shields.io/github/v/release/MahanYTT/DecimalBattery?style=flat-square&color=c8ff32&labelColor=141416)](https://github.com/MahanYTT/DecimalBattery/releases/latest)
 [![Build CI](https://img.shields.io/github/actions/workflow/status/MahanYTT/DecimalBattery/build.yml?branch=main&style=flat-square&label=CI%20Build&labelColor=141416)](https://github.com/MahanYTT/DecimalBattery/actions/workflows/build.yml)
@@ -31,7 +31,7 @@ Live pill padding adjustment (`-15%` to `+40%`) resizes the native Jetpack Compo
 - **True Hardware Fuel-Gauge Precision (`0.01%`)** — Reads raw capacity registers directly from kernel `sysfs` nodes (`batt_read_raw_soc`, `capacity_raw`, `soc_decimal`) rather than timer-guessing or faking decimals.
 - **Native Samsung One UI 9 Compose Pill** — Dynamically expands `BatteryLayoutState.totalWidthPx`, balances icon-to-text padding, optically centers Canvas typography, and flushes updates via Compose `Snapshot.sendApplyNotifications()` for sub-frame latency while the screen is on.
 - **System-Wide Battery Coverage**:
-  - **Status Bar & Quick Settings Header** — `SamsungBatteryComposeView`, `SamsungBatteryMeterDrawable`, and AOSP `BatteryMeterView.updatePercentText`
+  - **Status Bar & Quick Settings Header** — One UI 8.5 / 9 `SamsungBatteryComposeView`, One UI 7 / 8 / 8.5 `SamsungBatteryMeterDrawable` + `BatteryMeterView`, **`dev.flexy.pixelstatusicons`** (`PixelBattery`), and AOSP `BatteryMeterView.updatePercentText`
   - **Charging Popup Chip & Lock Screen Now Bar** — `SamsungBatteryStatusChip` and `ChargerNowBarView`
   - **Lock Screen & Notifications** — `KeyguardIndicationController` and `ChargingNotificationTextFormatter`
   - **Always On Display (AOD)** — `com.samsung.android.uniform.widget.battery.*` and `ChargingInfoView`
@@ -69,7 +69,7 @@ Decimal Battery selects the highest-resolution readable source on your kernel in
 | ROM / Device | Status | What Works | Limitations / Notes |
 | :--- | :--- | :--- | :--- |
 | **Samsung One UI 9 (Android 17)**<br>Tested on Galaxy S26 Ultra (`SM-S948B`) | **Verified** | Full Compose status bar & QS pill, live pill padding, charging chip, Now Bar, Lock Screen charging text, AOD, Settings & Device Care | — |
-| **Samsung One UI 7 / 8** | **Experimental** | `SamsungBatteryMeterDrawable`, AOD, Device Care, Settings `BatteryLevelPreferenceController` | Compose status bar classes are specific to One UI 9 builds and have not been tested on One UI 7/8 |
+| **Samsung One UI 7 / 8 / 8.5**<br>*(incl. `dev.flexy.pixelstatusicons`)* | **Engineered (Community Feedback)** | Dynamic `SamsungBatteryMeterDrawable` & `BatteryMeterView` resizing, symmetric charging bolt alignment, signature-agnostic `BatteryLayoutState` Compose hooks, Pixel / iOS 27 capsule vector decimals, AOD, Device Care & Settings | Implemented from decompiled One UI 8 / 8.5 & `dev.flexy.pixelstatusicons` bytecode; please test and report edge cases with **Copy Diagnostic Report** |
 | **AOSP / LineageOS / Pixel (Android 13–17)** | **Experimental (Hooks Unverified on Device)** | Classic `BatteryMeterView.updatePercentText`, `BatteryInfo`, `SettingsLib Utils.formatPercentage`, and `capacity_raw` / `charge_counter` readers | Newer Pixel Compose `UnifiedBattery` glyph-path icons do not render a `TextView` percentage and are not hooked yet |
 | **HyperOS / MIUI / ColorOS / OxygenOS** | **Partial / Untested** | Companion telemetry dashboard + generic `capacity_raw` / `soc_decimal` probing | Heavily customized OEM SystemUI battery views usually need dedicated hook PRs — share your **Diagnostic Report** in an [OEM Support Issue](.github/ISSUE_TEMPLATE/oem_support.yml) |
 
@@ -98,7 +98,7 @@ Decimal Battery selects the highest-resolution readable source on your kernel in
 - **Sliders or formatting toggles don't update immediately?**
   Ensure **Decimal Battery** itself (`com.mahanytt.decimalbattery`) and `com.android.systemui` are both enabled in Vector/LSPosed so `XSharedPreferences` and `ACTION_SETTINGS_CHANGED` stay synced.
 - **Note on APK Signatures**:
-  `v1.1.0` was signed with the fallback build key until a dedicated release keystore secret is configured in GitHub Actions. Future releases signed with a dedicated keystore will require uninstalling and reinstalling once if Android reports a signature mismatch.
+  Pre-built GitHub releases (`v1.1.0`, `v1.2.0`) are signed with the fallback build key until a dedicated release keystore secret is configured in GitHub Actions, so upgrading between them works seamlessly. Future releases signed with a dedicated keystore will require uninstalling and reinstalling once if Android reports a signature mismatch.
 
 ---
 

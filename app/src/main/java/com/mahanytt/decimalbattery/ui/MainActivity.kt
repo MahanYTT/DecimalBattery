@@ -152,7 +152,7 @@ private fun DecimalBatteryApp() {
     }
 
     LaunchedEffect(Unit) {
-        environment = withContext(Dispatchers.IO) { RootHelper.inspectEnvironment() }
+        environment = withContext(Dispatchers.IO) { RootHelper.inspectEnvironment(context) }
     }
 
     LaunchedEffect(Unit) {
@@ -631,7 +631,7 @@ private fun StyleTab(
     InstrumentCard(eyebrow = "UI SURFACES") {
         SurfaceToggleRow(
             title = "Status Bar & Quick Settings",
-            subtitle = "One UI 9 Compose pill & AOSP BatteryMeterView",
+            subtitle = "One UI 7\u20139 pill, Pixel Status Icons & AOSP BatteryMeterView",
             checked = settings.statusBarEnabled,
             onCheckedChange = { v -> onUpdateSettings { it.copy(statusBarEnabled = v) } }
         )
@@ -693,6 +693,13 @@ private fun SystemTab(
             value = if (moduleActive) "Active" else "Inactive",
             valueColor = if (moduleActive) InstrumentPalette.SignalVolt else InstrumentPalette.SignalOrange
         )
+        if (environment?.hasPixelStatusIcons == true) {
+            InfoKeyValueRow(
+                key = "Status Icon Mod",
+                value = "Pixel Status Icons (Hooked)",
+                valueColor = InstrumentPalette.SignalVolt
+            )
+        }
         InfoKeyValueRow(
             key = "Fuel Gauge Backend",
             value = telemetry?.snapshot?.source ?: "--"

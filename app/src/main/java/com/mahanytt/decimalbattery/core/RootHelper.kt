@@ -2,6 +2,7 @@ package com.mahanytt.decimalbattery.core
 
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import com.mahanytt.decimalbattery.BuildConfig
 import java.io.BufferedReader
 import java.io.File
@@ -31,7 +32,8 @@ data class DeviceEnvironment(
     val rootManager: RootManager,
     val hasVectorCli: Boolean,
     val selinuxMode: String,
-    val powerSupplyList: List<String>
+    val powerSupplyList: List<String>,
+    val hasPixelStatusIcons: Boolean = false
 )
 
 /**
@@ -89,13 +91,38 @@ object RootHelper {
         }
     }
 
-    fun formatOneUiVersion(semIntStr: String?): String? {
-        val sem = semIntStr?.toIntOrNull() ?: return null
-        if (sem < 2800) return null
-        // Samsung SEM version mapping: 3701 -> One UI 9.0, 3601 -> One UI 8.0, 3501 -> One UI 7.0, 3401 -> One UI 6.0
+    fun formatOneUiVersion(oneUiIntStr: String?, semIntStr: String?): String? {
+        val oneUi = oneUiIntStr?.toIntOrNull()
+        val sem = semIntStr?.toIntOrNull()
+        if (oneUi != null && oneUi >= 10000) {
+            val major = oneUi / 10000
+            val minor = (oneUi % 10000) / 100
+            val patch = oneUi % 100
+            val ver = if (patch > 0) "$major.$minor.$patch" else "$major.$minor"
+            return if (sem != null && sem >= 2800) "One UI $ver (SEM $sem)" else "One UI $ver"
+        }
+        if (sem == null || sem < 2800) return null
+        // Samsung SEM version fallback: 3701 -> One UI 9.0, 3601 -> One UI 8.0, 3501 -> One UI 7.0, 3401 -> One UI 6.0
         val major = (sem / 100) - 28
         val minor = (sem % 100) / 10
         return if (major >= 1) "One UI $major.$minor (SEM $sem)" else "SEM $sem"
+    }
+
+    fun detectPixelStatusIcons(context: Context? = null): Boolean {
+        if (context != null) {
+            val pkgFound = runCatching {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo("dev.flexy.pixelstatusicons", 0) != null
+            }.getOrDefault(false)
+            if (pkgFound) return true
+
+            val unicaEnabled = runCatching {
+                Settings.Global.getInt(context.contentResolver, "unica_status_icons", 0) == 1
+            }.getOrDefault(false)
+            if (unicaEnabled) return true
+        }
+        val pmPath = runSu("pm path dev.flexy.pixelstatusicons 2>/dev/null")
+        return pmPath.success && pmPath.output.isNotBlank()
     }
 
     fun scanPowerSupplyNodes(): List<String> {
@@ -111,24 +138,27 @@ object RootHelper {
         return emptyList()
     }
 
-    fun inspectEnvironment(): DeviceEnvironment {
+    fun inspectEnvironment(context: Context? = null): DeviceEnvironment {
         val rootMgr = detectRootManager()
         val hasVector = hasVectorCli()
+        val oneUiProp = getProp("ro.build.version.oneui")
         val sem = getProp("ro.build.version.sem")
         val seRes = runSu("getenforce 2>/dev/null")
         val selinux = if (seRes.success && seRes.output.isNotBlank()) seRes.output else "Unknown"
         val supplies = scanPowerSupplyNodes()
+        val hasPixelIcons = detectPixelStatusIcons(context)
         return DeviceEnvironment(
             manufacturer = Build.MANUFACTURER,
             model = Build.MODEL,
             device = Build.DEVICE,
             androidRelease = Build.VERSION.RELEASE,
             sdkInt = Build.VERSION.SDK_INT,
-            oneUiVersion = formatOneUiVersion(sem),
+            oneUiVersion = formatOneUiVersion(oneUiProp, sem),
             rootManager = rootMgr,
             hasVectorCli = hasVector,
             selinuxMode = selinux,
-            powerSupplyList = supplies
+            powerSupplyList = supplies,
+            hasPixelStatusIcons = hasPixelIcons
         )
     }
 
@@ -206,7 +236,7 @@ EOF
 
             : > "${'$'}MOD/sepolicy.rule"
             APP_DOM=${'$'}(ps -AZ 2>/dev/null | sed -n 's/^[^:]*:[^:]*:\([^:[:space:]]*\):.*com\.mahanytt\.decimalbattery.*/\1/p' | head -n 1)
-            ALL_DOMS=${'$'}(printf "%s\n" platform_app_37 platform_app_36 platform_app system_app priv_app untrusted_app untrusted_app_37 untrusted_app_36 untrusted_app_35 untrusted_app_34 untrusted_app_32 untrusted_app_30 ${'$'}APP_DOM | grep -v '^$' | sort -u)
+            ALL_DOMS=${'$'}(printf "%s\n" platform_app_37 platform_app_36 platform_app_35 platform_app_34 platform_app system_app priv_app untrusted_app untrusted_app_37 untrusted_app_36 untrusted_app_35 untrusted_app_34 untrusted_app_32 untrusted_app_30 ${'$'}APP_DOM | grep -v '^$' | sort -u)
             ALL_TYPES=${'$'}(printf "%s\n" ${'$'}TYPES ${'$'}DISCOVERED | grep -v '^$' | sort -u)
             for T in ${'$'}ALL_TYPES; do
               for DOM in ${'$'}ALL_DOMS; do
@@ -288,6 +318,9 @@ EOF
             appendLine("- **Device**: ${env?.manufacturer ?: Build.MANUFACTURER} ${env?.model ?: Build.MODEL} (`${env?.device ?: Build.DEVICE}`)")
             appendLine("- **Android**: ${env?.androidRelease ?: Build.VERSION.RELEASE} (SDK ${env?.sdkInt ?: Build.VERSION.SDK_INT})")
             env?.oneUiVersion?.let { appendLine("- **One UI**: $it") }
+            if (env?.hasPixelStatusIcons == true) {
+                appendLine("- **Pixel Status Icons (`dev.flexy.pixelstatusicons`)**: Detected")
+            }
             appendLine("- **Root Manager**: ${env?.rootManager?.label ?: "Unknown"} | **SELinux**: ${env?.selinuxMode ?: "Unknown"}")
             appendLine("- **Xposed Hook Active**: $moduleActive | **Vector CLI**: ${env?.hasVectorCli ?: false}")
             appendLine("- **Direct Sysfs Readable**: ${telemetry?.directSysfsReadable ?: false}")

@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <queries>
+        <package android:name="dev.flexy.pixelstatusicons" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -15,7 +19,7 @@
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="High-precision hardware decimal battery percentages across One UI 9, Samsung AOD/Settings, and AOSP SystemUI" />
+            android:value="High-precision hardware decimal battery percentages across One UI 7-9, Pixel Status Icons, Samsung AOD/Settings, and AOSP SystemUI" />
         <meta-data
             android:name="xposedminversion"
             android:value="82" />

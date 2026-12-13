@@ -2,6 +2,22 @@
 
 All notable changes to **Decimal Battery** are documented here.
 
+## [v1.2.0] - 2026-12-13
+
+### Added
+- **Flexy Pixel / iOS 27 Status Icons Compatibility (`dev.flexy.pixelstatusicons`)**:
+  - Added `PixelStyleBatteryRenderer` and `FlexyPixelBatteryBridge` supporting both ROM-integrated builds (UN1CA / ProjectZesT `NativeIconsBridge`) and standalone LSPosed installations.
+  - Dynamically expands the Pixel / iOS capsule width, fractional fill bar, inline charging bolt, terminal nub spacing, and `DST_OUT` vector text path rendering to fit real `0.1%` / `0.01%` decimals without triggering `PixelBatteryArt.DIGITS` out-of-bounds crashes.
+  - Supports text-only (`hideBackground`) mode, icon-only status bar + dual Quick Settings shade mode, and live padding/scale slider updates.
+- **Full Samsung One UI 7 / 8 / 8.5 Support**:
+  - Overhauled `SamsungBatteryMeterDrawable` and `BatteryMeterView` hooks with dynamic `textPaint` width measurement, balanced symmetric icon + decimal text block alignment (`getTextBounds`, `getTextOriginX`, `getChargingIconBounds`), One UI 8.5 background-off (`"91%"`) support, and bidirectional (grow + shrink) live `scaleBatteryMeterViewsLegacy` / `scaleBatteryMeterViews` container resizing.
+  - Made `BatteryLayoutState` hooks resilient to constructor parameter count / signature changes across One UI 8.5 and One UI 9 builds by reading fields by name rather than fixed constructor indices, and widened synthetic draw-lambda lookup (`0..15`).
+  - Added `ro.build.version.oneui` parsing (correctly reporting e.g. `One UI 8.5`), Android 14/15 `sysfs` SELinux domains (`platform_app_34` / `35`), and `Status Icon Mod` detection in the companion app & diagnostic report.
+
+### Security & Performance
+- Authenticated `ACTION_SETTINGS_CHANGED` live config broadcasts on Android 14+ using `BroadcastOptions.setShareIdentityEnabled(true)` and `getSentFromPackage()` verification.
+- Lazily arm the legacy `Canvas.drawText` hook only when `SamsungBatteryMeterDrawable` is instantiated or draws, and dynamically discover the running app SELinux domain via `ps -AZ` for `sepolicy.rule`.
+
 ## [v1.1.0] - 2026-12-05
 
 ### Added
