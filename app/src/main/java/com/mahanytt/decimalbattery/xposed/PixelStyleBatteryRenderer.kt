@@ -12,9 +12,10 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import com.mahanytt.decimalbattery.core.BatteryFormat
 import com.mahanytt.decimalbattery.core.BatterySnapshot
 import com.mahanytt.decimalbattery.core.DecimalBatterySettings
-import com.mahanytt.decimalbattery.core.FuelGaugeReader
+import com.mahanytt.decimalbattery.core.number
 import kotlin.math.roundToInt
 
 /**
@@ -170,25 +171,8 @@ object PixelStyleBatteryRenderer {
         }
     }
 
-    private fun templateFor(snap: BatterySnapshot, cfg: DecimalBatterySettings): String {
-        val dot = if (cfg.useCommaDecimal) "," else "."
-        val intLvl = snap.intCapacity.coerceIn(0, 100)
-        return when {
-            intLvl >= 100 && cfg.keepHundredClean -> "100"
-            intLvl >= 100 -> if (cfg.decimalPlaces >= 2) "100${dot}00" else "100${dot}0"
-            intLvl < 10 -> if (cfg.decimalPlaces >= 2) "8${dot}88" else "8${dot}8"
-            else -> if (cfg.decimalPlaces >= 2) "88${dot}88" else "88${dot}8"
-        }
-    }
-
-    private fun formatDecimal(snap: BatterySnapshot, cfg: DecimalBatterySettings): String {
-        return FuelGaugeReader.formatNumber(
-            percent = snap.percent,
-            decimalPlaces = cfg.decimalPlaces,
-            keepHundredClean = cfg.keepHundredClean,
-            useCommaDecimal = cfg.useCommaDecimal
-        )
-    }
+    private fun templateFor(snap: BatterySnapshot, cfg: DecimalBatterySettings): String =
+        BatteryFormat.widthTemplate(cfg.number(snap.percent))
 
     private fun alphaColor(color: Int, fraction: Float): Int {
         val a = (255f * fraction).toInt().coerceIn(0, 255)
@@ -328,7 +312,7 @@ object PixelStyleBatteryRenderer {
         }
         val bgAlpha = if (darkTheme) 0.45f else 0.30f
         val backgroundColor = alphaColor(tint, bgAlpha)
-        val text = formatDecimal(snap, cfg)
+        val text = cfg.number(snap.percent)
 
         if (hideBackground) {
             val textOnlyColor = if (charging || powerSave) tint else fillColor

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please attach the output from **Decimal Battery -> SYSTEM -> Copy Diagnostic Report (Markdown)**.
+        Please attach the output from **Decimal Battery → System → Copy diagnostic report**.
   - type: input
     id: device
     attributes:

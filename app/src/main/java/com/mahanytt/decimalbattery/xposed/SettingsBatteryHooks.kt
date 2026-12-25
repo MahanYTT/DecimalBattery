@@ -4,8 +4,9 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
-import com.mahanytt.decimalbattery.core.FuelGaugeReader
+import com.mahanytt.decimalbattery.core.BatteryFormat
 import com.mahanytt.decimalbattery.core.XposedConfig
+import com.mahanytt.decimalbattery.core.percent
 
 /**
  * Hooks Settings (com.android.settings):
@@ -35,16 +36,8 @@ object SettingsBatteryHooks {
                             if (!cfg.enabled || !cfg.settingsEnabled) return
                             val rawArg = param.args[0] as? Long ?: return
                             if (rawArg !in 0L..100L) return
-                            val snap = FuelGaugeReader.readSnapshot(
-                                forceRefresh = true,
-                                fallbackCapMax = cfg.fallbackCapacityMax
-                            )
-                            param.result = FuelGaugeReader.formatPercent(
-                                snap.percent,
-                                cfg.decimalPlaces,
-                                cfg.keepHundredClean,
-                                cfg.useCommaDecimal
-                            )
+                            val snap = cfg.snapshot(fresh = true)
+                            param.result = cfg.percent(snap.percent)
                         }
                     }
                 )
@@ -70,17 +63,9 @@ object SettingsBatteryHooks {
                             val cur = runCatching {
                                 XposedHelpers.getObjectField(info, "batteryPercentString") as? CharSequence
                             }.getOrNull() ?: return
-                            val snap = FuelGaugeReader.readSnapshot(
-                                forceRefresh = false,
-                                fallbackCapMax = cfg.fallbackCapacityMax
-                            )
-                            val decPct = FuelGaugeReader.formatPercent(
-                                snap.percent,
-                                cfg.decimalPlaces,
-                                cfg.keepHundredClean,
-                                cfg.useCommaDecimal
-                            )
-                            val replaced = FuelGaugeReader.replaceIntegerPercentInText(cur, snap.intCapacity, decPct)
+                            val snap = cfg.snapshot()
+                            val decPct = cfg.percent(snap.percent)
+                            val replaced = BatteryFormat.replaceIntegerPercent(cur, snap.intCapacity, decPct)
                             if (replaced.toString() != cur.toString()) {
                                 XposedHelpers.setObjectField(info, "batteryPercentString", replaced.toString())
                             }
@@ -91,45 +76,8 @@ object SettingsBatteryHooks {
             }
         }
 
-        // 3. SettingsLib Utils.formatPercentage(int) -- scoped to battery callers so unrelated
-        //    settings percentages (e.g. font size / display zoom / storage) stay untouched.
-        runCatching {
-            val utilsCls = XposedHelpers.findClassIfExists("com.android.settingslib.Utils", cl) ?: return
-            XposedHelpers.findAndHookMethod(
-                utilsCls,
-                "formatPercentage",
-                Int::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val cfg = XposedConfig.get()
-                        if (!cfg.enabled || !cfg.settingsEnabled) return
-                        val level = param.args[0] as? Int ?: return
-                        if (level !in 0..100) return
-
-                        val snap = FuelGaugeReader.readSnapshot(
-                            forceRefresh = false,
-                            fallbackCapMax = cfg.fallbackCapacityMax
-                        )
-                        if (level != snap.intCapacity) return
-
-                        val stack = Throwable().stackTrace
-                        val isBatteryCaller = stack.take(10).any { frame ->
-                            val cn = frame.className.lowercase()
-                            cn.contains("battery") || cn.contains("fuelgauge") || cn.contains("charging")
-                        }
-                        if (isBatteryCaller) {
-                            param.result = FuelGaugeReader.formatPercent(
-                                snap.percent,
-                                cfg.decimalPlaces,
-                                cfg.keepHundredClean,
-                                cfg.useCommaDecimal
-                            )
-                        }
-                    }
-                }
-            )
-            XposedBridge.log("$TAG: Hooked SettingsLib Utils.formatPercentage")
-        }
+        // 3. SettingsLib Utils.formatPercentage(int), used by the AOSP battery screens
+        hookSettingsLibPercentage(cl, TAG, { it.settingsEnabled })
     }
 
     fun onConfigChanged() {

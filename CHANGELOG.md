@@ -2,6 +2,32 @@
 
 All notable changes to **Decimal Battery** are documented here.
 
+## [v1.3.0] - 2026-12-25
+
+### Fixed
+- **Decimals below 5%**: at 4% and below One UI puts a "!" next to the number. The hooks mistook that for "no number shown" and stopped, leaving a bare `4`. The pill now shows the "!" and the decimals together, all the way down (`4.3`, `1.0`, `0.2`). This covers the One UI 8.5 / 9 Compose pill and the One UI 7 / 8 drawable, which also makes room for the "!" now.
+- **Wrong decimals below 3% on non-Samsung fuel gauges**: the unit detection for `capacity_raw` / `soc_decimal` could pick the wrong scale, for example 0.70% instead of 1.80%. It now remembers the unit it recognised at higher levels.
+- `charge_counter` fallback no longer assumes a 5000 mAh battery when `charge_full` is unreadable. It uses the phone's rated capacity.
+- Pill without background: the pill grows by exactly what the decimals add, and right-to-left layouts no longer shift the number.
+- Digits stay vertically centred with the comma separator.
+- Percentages written with a no-break space (`4 %` in French, German and others) now get decimals too.
+- The Now Bar number on the lock screen keeps ticking between One UI's own updates.
+
+### Performance
+- Fuel gauge reads moved off SystemUI's main thread. Drawing only uses the cached value.
+- Polling slows from the chosen rate to every 3 s while the number holds still, and stops completely with the screen off. The pill redraws when the visible text changes, not on every reading.
+- One file read per value instead of probing every possible path, and pill geometry is only recalculated when it can change.
+- The app stops polling in the background, and uses one root shell where it used to start up to eight.
+
+### Changed
+- Redesigned app: larger readable text, a battery gauge that fills to the exact fraction, colour that follows the battery state (low and critical stand out), digits that no longer shift while ticking, and undo for "Reset settings".
+- Precision and refresh rate now live only in **Style**.
+- `SystemUiBatteryHooks` split into `ComposePillHooks`, `LegacyMeterHooks` and `LiveSampler`, with unit tests for formatting, unit detection, polling and pill geometry.
+- CI runs the unit tests and no longer publishes releases signed with a throwaway key.
+
+### Upgrading
+- Installs over **v1.1.0**. **v1.2.0** was signed with a temporary CI key, so Android asks you to uninstall it first.
+
 ## [v1.2.0] - 2026-12-13
 
 ### Added

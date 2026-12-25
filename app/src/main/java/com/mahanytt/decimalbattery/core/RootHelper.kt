@@ -2,11 +2,10 @@ package com.mahanytt.decimalbattery.core
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import com.mahanytt.decimalbattery.BuildConfig
-import java.io.BufferedReader
 import java.io.File
-import java.io.InputStreamReader
 import java.util.Locale
 
 data class RootCommandResult(
@@ -44,13 +43,16 @@ data class DeviceEnvironment(
  * 4. Generate copyable diagnostic reports for GitHub issues
  */
 object RootHelper {
+    private const val VECTOR_CLI = "/data/adb/lspd/cli"
+    private const val PIXEL_ICONS_PACKAGE = "dev.flexy.pixelstatusicons"
+    private const val ROOT_RETRY_MS = 30_000L
 
     fun runSu(command: String): RootCommandResult {
         return try {
             val proc = ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true)
                 .start()
-            val out = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText() }
+            val out = proc.inputStream.bufferedReader().use { it.readText() }
             val code = proc.waitFor()
             RootCommandResult(code == 0, out.trim())
         } catch (t: Throwable) {
@@ -58,38 +60,10 @@ object RootHelper {
         }
     }
 
-    fun hasRoot(): Boolean {
-        val res = runSu("id -u")
-        return res.success && res.output.trim() == "0"
-    }
-
-    fun detectRootManager(): RootManager {
-        val res = runSu("su -v 2>/dev/null; ls /data/adb/ 2>/dev/null")
-        if (!res.success) return RootManager.NONE
-        val out = res.output.lowercase(Locale.US)
-        return when {
-            out.contains("kernelsu") || out.contains("ksud") -> RootManager.KERNELSU
-            out.contains("apatch") || out.contains("apd") -> RootManager.APATCH
-            out.contains("magisk") -> RootManager.MAGISK
-            else -> RootManager.GENERIC_SU
-        }
-    }
-
-    fun hasVectorCli(): Boolean {
-        return File("/data/adb/lspd/cli").exists() ||
-            runSu("test -x /data/adb/lspd/cli").success
-    }
-
-    fun getProp(key: String): String? {
-        return try {
-            val proc = ProcessBuilder("getprop", key).redirectErrorStream(true).start()
-            val out = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText().trim() }
-            proc.waitFor()
-            out.ifEmpty { null }
-        } catch (_: Throwable) {
-            null
-        }
-    }
+    private fun getProp(key: String): String? = runCatching {
+        ProcessBuilder("getprop", key).redirectErrorStream(true).start()
+            .inputStream.bufferedReader().use { it.readText().trim() }.ifEmpty { null }
+    }.getOrNull()
 
     fun formatOneUiVersion(oneUiIntStr: String?, semIntStr: String?): String? {
         val oneUi = oneUiIntStr?.toIntOrNull()
@@ -108,92 +82,96 @@ object RootHelper {
         return if (major >= 1) "One UI $major.$minor (SEM $sem)" else "SEM $sem"
     }
 
-    fun detectPixelStatusIcons(context: Context? = null): Boolean {
-        if (context != null) {
-            val pkgFound = runCatching {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo("dev.flexy.pixelstatusicons", 0) != null
-            }.getOrDefault(false)
-            if (pkgFound) return true
-
-            val unicaEnabled = runCatching {
-                Settings.Global.getInt(context.contentResolver, "unica_status_icons", 0) == 1
-            }.getOrDefault(false)
-            if (unicaEnabled) return true
-        }
-        val pmPath = runSu("pm path dev.flexy.pixelstatusicons 2>/dev/null")
-        return pmPath.success && pmPath.output.isNotBlank()
+    private fun hasPixelStatusIcons(context: Context): Boolean {
+        val installed = runCatching {
+            context.packageManager.getPackageInfo(PIXEL_ICONS_PACKAGE, 0) != null
+        }.getOrDefault(false)
+        return installed || runCatching {
+            Settings.Global.getInt(context.contentResolver, "unica_status_icons", 0) == 1
+        }.getOrDefault(false)
     }
 
-    fun scanPowerSupplyNodes(): List<String> {
-        val direct = runCatching {
-            File("/sys/class/power_supply").listFiles()?.map { it.name }?.sorted()
-        }.getOrNull()
-        if (!direct.isNullOrEmpty()) return direct
-
-        val suRes = runSu("ls /sys/class/power_supply 2>/dev/null")
-        if (suRes.success && suRes.output.isNotBlank()) {
-            return suRes.output.lines().map { it.trim() }.filter { it.isNotEmpty() }.sorted()
+    /** Runs one root shell for everything that needs root, since each `su` call is slow. */
+    fun inspectEnvironment(context: Context): DeviceEnvironment {
+        val probe = runSu(
+            """
+            echo "su=$(su -v 2>/dev/null)"
+            echo "adb=$(ls /data/adb 2>/dev/null | tr '\n' ' ')"
+            [ -x $VECTOR_CLI ] && echo "vector=1"
+            echo "selinux=$(getenforce 2>/dev/null)"
+            echo "icons=$(pm path $PIXEL_ICONS_PACKAGE 2>/dev/null | head -n 1)"
+            echo "supplies=$(ls /sys/class/power_supply 2>/dev/null | tr '\n' ' ')"
+            """.trimIndent()
+        )
+        val root = if (probe.success) parseKeyValues(probe.output) else emptyMap()
+        val supplies = runCatching {
+            File("/sys/class/power_supply").list()?.toList()
+        }.getOrNull().orEmpty().ifEmpty {
+            root["supplies"].orEmpty().split(' ').filter(String::isNotBlank)
         }
-        return emptyList()
-    }
-
-    fun inspectEnvironment(context: Context? = null): DeviceEnvironment {
-        val rootMgr = detectRootManager()
-        val hasVector = hasVectorCli()
-        val oneUiProp = getProp("ro.build.version.oneui")
-        val sem = getProp("ro.build.version.sem")
-        val seRes = runSu("getenforce 2>/dev/null")
-        val selinux = if (seRes.success && seRes.output.isNotBlank()) seRes.output else "Unknown"
-        val supplies = scanPowerSupplyNodes()
-        val hasPixelIcons = detectPixelStatusIcons(context)
         return DeviceEnvironment(
             manufacturer = Build.MANUFACTURER,
             model = Build.MODEL,
             device = Build.DEVICE,
             androidRelease = Build.VERSION.RELEASE,
             sdkInt = Build.VERSION.SDK_INT,
-            oneUiVersion = formatOneUiVersion(oneUiProp, sem),
-            rootManager = rootMgr,
-            hasVectorCli = hasVector,
-            selinuxMode = selinux,
-            powerSupplyList = supplies,
-            hasPixelStatusIcons = hasPixelIcons
+            oneUiVersion = formatOneUiVersion(getProp("ro.build.version.oneui"), getProp("ro.build.version.sem")),
+            rootManager = if (probe.success) rootManagerFrom("${root["su"]} ${root["adb"]}") else RootManager.NONE,
+            hasVectorCli = root["vector"] == "1",
+            selinuxMode = root["selinux"]?.ifBlank { null } ?: "Unknown",
+            powerSupplyList = supplies.sorted(),
+            hasPixelStatusIcons = hasPixelStatusIcons(context) || !root["icons"].isNullOrBlank()
         )
     }
 
+    private fun rootManagerFrom(evidence: String): RootManager {
+        val text = evidence.lowercase(Locale.US)
+        return when {
+            "kernelsu" in text || "ksud" in text -> RootManager.KERNELSU
+            "apatch" in text || "apd" in text -> RootManager.APATCH
+            "magisk" in text -> RootManager.MAGISK
+            else -> RootManager.GENERIC_SU
+        }
+    }
+
+    private fun parseKeyValues(output: String): Map<String, String> = output.lineSequence()
+        .filter { '=' in it }
+        .associate { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
+
+    @Volatile
+    private var rootRetryAtMs = 0L
+
+    /** One root shell per reading, and none for a while after root was refused. */
     fun readFuelGaugeViaRoot(): Map<String, String>? {
-        val cmd = """
-            b=/sys/class/power_supply/battery
-            echo "raw=$(cat ${'$'}b/batt_read_raw_soc 2>/dev/null)"
-            echo "max=$(cat ${'$'}b/batt_capacity_max 2>/dev/null)"
-            echo "cap=$(cat ${'$'}b/capacity 2>/dev/null)"
-            echo "cc=$(cat ${'$'}b/charge_counter 2>/dev/null)"
-            echo "cf=$(cat ${'$'}b/charge_full 2>/dev/null)"
-            echo "v=$(cat ${'$'}b/voltage_now 2>/dev/null)"
-            echo "c=$(cat ${'$'}b/current_now 2>/dev/null)"
-            echo "t=$(cat ${'$'}b/temp 2>/dev/null)"
-            echo "st=$(cat ${'$'}b/status 2>/dev/null)"
-            for dir in /sys/class/power_supply/battery /sys/class/power_supply/bms /sys/class/power_supply/maxfg /sys/class/power_supply/max1720x_battery /sys/class/power_supply/fg /sys/class/power_supply/qcom-battery; do
-              for node in capacity_raw soc_decimal; do
-                if [ -r "${'$'}dir/${'$'}node" ]; then
-                  echo "gen_node=${'$'}(basename ${'$'}dir)/${'$'}node"
-                  echo "gen_raw=${'$'}(cat ${'$'}dir/${'$'}node 2>/dev/null)"
-                  break 2
-                fi
+        val now = SystemClock.elapsedRealtime()
+        if (now < rootRetryAtMs) return null
+        val res = runSu(
+            """
+            cd /sys/class/power_supply/battery 2>/dev/null
+            get() { v=; [ -r "${'$'}2" ] && read -r v < "${'$'}2"; echo "${'$'}1=${'$'}v"; }
+            get raw batt_read_raw_soc
+            get max batt_capacity_max
+            get cap capacity
+            get v voltage_now
+            get c current_now
+            get t temp
+            get st status
+            for d in battery bms maxfg max1720x_battery fg fuelgauge qcom-battery; do
+              for n in capacity_raw soc_decimal; do
+                [ -r "../${'$'}d/${'$'}n" ] || continue
+                echo "gen_node=${'$'}d/${'$'}n"
+                get gen_raw "../${'$'}d/${'$'}n"
+                break 2
               done
             done
-        """.trimIndent()
-        val res = runSu(cmd)
-        if (!res.success || res.output.isBlank()) return null
-        val map = mutableMapOf<String, String>()
-        for (line in res.output.lines()) {
-            val idx = line.indexOf('=')
-            if (idx > 0) {
-                map[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
-            }
+            true
+            """.trimIndent()
+        )
+        if (!res.success || res.output.isBlank()) {
+            rootRetryAtMs = now + ROOT_RETRY_MS
+            return null
         }
-        return map
+        return parseKeyValues(res.output)
     }
 
     /**
@@ -255,7 +233,7 @@ EOF
             cat > "${'$'}MOD/service.sh" << 'EOF'
 #!/system/bin/sh
 sleep 5
-for d in /sys/class/power_supply/battery /sys/class/power_supply/bms /sys/class/power_supply/maxfg /sys/class/power_supply/max1720x_battery /sys/class/power_supply/fg /sys/class/power_supply/qcom-battery; do
+for d in /sys/class/power_supply/battery /sys/class/power_supply/bms /sys/class/power_supply/maxfg /sys/class/power_supply/max1720x_battery /sys/class/power_supply/fg /sys/class/power_supply/fuelgauge /sys/class/power_supply/qcom-battery; do
   for f in batt_capacity_max batt_read_raw_soc capacity_raw soc_decimal; do
     [ -e "${'$'}d/${'$'}f" ] && chmod 0644 "${'$'}d/${'$'}f" 2>/dev/null || true
   done
@@ -271,19 +249,22 @@ EOF
             fi
 
             # Also apply chmod immediately
-            for d in /sys/class/power_supply/battery /sys/class/power_supply/bms /sys/class/power_supply/maxfg /sys/class/power_supply/max1720x_battery /sys/class/power_supply/fg /sys/class/power_supply/qcom-battery; do
+            for d in /sys/class/power_supply/battery /sys/class/power_supply/bms /sys/class/power_supply/maxfg /sys/class/power_supply/max1720x_battery /sys/class/power_supply/fg /sys/class/power_supply/fuelgauge /sys/class/power_supply/qcom-battery; do
               for f in batt_capacity_max batt_read_raw_soc capacity_raw soc_decimal; do
                 [ -e "${'$'}d/${'$'}f" ] && chmod 0644 "${'$'}d/${'$'}f" 2>/dev/null || true
               done
             done
             echo "OK: Fuel gauge read-only access enabled (live + persistent module)"
         """.trimIndent()
-        return runSu(script)
+        val result = runSu(script)
+        rootRetryAtMs = 0L
+        FuelGaugeReader.forgetNodes()
+        return result
     }
 
     fun configureVectorScope(): RootCommandResult {
         val script = """
-            CLI=/data/adb/lspd/cli
+            CLI=$VECTOR_CLI
             if [ ! -x "${'$'}CLI" ]; then
               echo "Vector CLI not found at /data/adb/lspd/cli"
               exit 1

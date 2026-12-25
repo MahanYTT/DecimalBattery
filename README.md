@@ -30,6 +30,8 @@ Live pill padding adjustment (`-15%` to `+40%`) resizes the native Jetpack Compo
 
 - **True Hardware Fuel-Gauge Precision (`0.01%`)** — Reads raw capacity registers directly from kernel `sysfs` nodes (`batt_read_raw_soc`, `capacity_raw`, `soc_decimal`) rather than timer-guessing or faking decimals.
 - **Native Samsung One UI 9 Compose Pill** — Dynamically expands `BatteryLayoutState.totalWidthPx`, balances icon-to-text padding, optically centers Canvas typography, and flushes updates via Compose `Snapshot.sendApplyNotifications()` for sub-frame latency while the screen is on.
+- **Decimals Down to `0.0%`** — At 4% and below One UI adds its "!" to the pill. The decimals stay next to it (`! 4.3`, `! 0.2`).
+- **Easy on the Battery** — The fuel gauge is read on a background thread, less often while the number holds still, and never with the screen off.
 - **System-Wide Battery Coverage**:
   - **Status Bar & Quick Settings Header** — One UI 8.5 / 9 `SamsungBatteryComposeView`, One UI 7 / 8 / 8.5 `SamsungBatteryMeterDrawable` + `BatteryMeterView`, **`dev.flexy.pixelstatusicons`** (`PixelBattery`), and AOSP `BatteryMeterView.updatePercentText`
   - **Charging Popup Chip & Lock Screen Now Bar** — `SamsungBatteryStatusChip` and `ChargerNowBarView`
@@ -40,11 +42,11 @@ Live pill padding adjustment (`-15%` to `+40%`) resizes the native Jetpack Compo
   - Switch between `0.1%` tenths and `0.01%` hundredths
   - Choose dot (`49.27%`) or comma (`49,27%`) decimal separator
   - Keep `100%` clean at full charge (optional)
-  - Adjust pill padding (`-15%` to `+45%`), pill font scale (`75%` to `105%`), and screen-on refresh rate (`250 ms`, `500 ms`, `1 s`, `2 s`)
+  - Adjust pill padding (`-15%` to `+45%`), pill font scale (`75%` to `105%`), and refresh rate (`¼ s` to `2 s`)
 - **One-Tap Root Setup & Diagnostic Inspector**:
-  - Live hardware telemetry dashboard (voltage, power wattage, temperature, OS vs. hardware delta sparkline, SOC rate `%/min`)
+  - Live dashboard (exact level, voltage, current, power, temperature, three-minute trace, rate in `% per min`)
   - Auto-discovers fuel-gauge SELinux file labels and installs a persistent KernelSU / Magisk / APatch module (`/data/adb/modules/decimal_battery_sysfs`)
-  - Exports a ready-to-paste Markdown diagnostic report (`SYSTEM -> Copy Diagnostic Report`)
+  - Exports a ready-to-paste Markdown diagnostic report (**System → Copy diagnostic report**)
 
 ---
 
@@ -58,9 +60,9 @@ Decimal Battery selects the highest-resolution readable source on your kernel in
    percent = clamp(batt_read_raw_soc * 10.0 / batt_capacity_max, 0.0, 100.0)
    ```
 2. **Qualcomm / Maxim / Pixel / Multi-OEM `capacity_raw` & `soc_decimal`**
-   Probes `/sys/class/power_supply/{battery,bms,maxfg,max1720x_battery,fg,fuelgauge,qcom-battery}` and auto-calibrates raw register scaling (`÷100.0`, `÷256.0` for Q8.8 RepSOC, `÷10.0`, or `÷1000.0`) against Android's reported integer `capacity`.
+   Probes `/sys/class/power_supply/{battery,bms,maxfg,max1720x_battery,fg,fuelgauge,qcom-battery}` and auto-calibrates raw register scaling (`÷100.0`, `÷256.0` for Q8.8 RepSOC, `÷10.0`, or `÷1000.0`) against Android's reported integer `capacity`, and keeps the detected unit for levels below 1% where several would fit.
 3. **Universal `charge_counter / charge_full` Fallback**
-   Reads `charge_counter` (µAh) and `charge_full` via `sysfs` or `BatteryManager` when raw SOC registers are unavailable.
+   Reads `charge_counter` (µAh) and `charge_full` via `sysfs` or `BatteryManager` when raw SOC registers are unavailable, with the rated capacity standing in for an unreadable `charge_full`.
 
 ---
 
@@ -69,7 +71,7 @@ Decimal Battery selects the highest-resolution readable source on your kernel in
 | ROM / Device | Status | What Works | Limitations / Notes |
 | :--- | :--- | :--- | :--- |
 | **Samsung One UI 9 (Android 17)**<br>Tested on Galaxy S26 Ultra (`SM-S948B`) | **Verified** | Full Compose status bar & QS pill, live pill padding, charging chip, Now Bar, Lock Screen charging text, AOD, Settings & Device Care | — |
-| **Samsung One UI 7 / 8 / 8.5**<br>*(incl. `dev.flexy.pixelstatusicons`)* | **Engineered (Community Feedback)** | Dynamic `SamsungBatteryMeterDrawable` & `BatteryMeterView` resizing, symmetric charging bolt alignment, signature-agnostic `BatteryLayoutState` Compose hooks, Pixel / iOS 27 capsule vector decimals, AOD, Device Care & Settings | Implemented from decompiled One UI 8 / 8.5 & `dev.flexy.pixelstatusicons` bytecode; please test and report edge cases with **Copy Diagnostic Report** |
+| **Samsung One UI 7 / 8 / 8.5**<br>*(incl. `dev.flexy.pixelstatusicons`)* | **Engineered (Community Feedback)** | Dynamic `SamsungBatteryMeterDrawable` & `BatteryMeterView` resizing, symmetric charging bolt alignment, signature-agnostic `BatteryLayoutState` Compose hooks, Pixel / iOS 27 capsule vector decimals, AOD, Device Care & Settings | Implemented from decompiled One UI 8 / 8.5 & `dev.flexy.pixelstatusicons` bytecode; please test and report edge cases with **Copy diagnostic report** |
 | **AOSP / LineageOS / Pixel (Android 13–17)** | **Experimental (Hooks Unverified on Device)** | Classic `BatteryMeterView.updatePercentText`, `BatteryInfo`, `SettingsLib Utils.formatPercentage`, and `capacity_raw` / `charge_counter` readers | Newer Pixel Compose `UnifiedBattery` glyph-path icons do not render a `TextView` percentage and are not hooked yet |
 | **HyperOS / MIUI / ColorOS / OxygenOS** | **Partial / Untested** | Companion telemetry dashboard + generic `capacity_raw` / `soc_decimal` probing | Heavily customized OEM SystemUI battery views usually need dedicated hook PRs — share your **Diagnostic Report** in an [OEM Support Issue](.github/ISSUE_TEMPLATE/oem_support.yml) |
 
@@ -84,21 +86,21 @@ Decimal Battery selects the highest-resolution readable source on your kernel in
 2. **Enable & Scope in Vector / LSPosed**:
    - Enable **Decimal Battery**
    - Scope `com.android.systemui` (plus `com.android.settings`, and `com.samsung.android.app.aodservice` + `com.samsung.android.lool` on Samsung)
-   - Or open **Decimal Battery** and tap **Auto-Enable in Vector** if `/data/adb/lspd/cli` is installed
+   - Or open **Decimal Battery** and tap **Enable in Vector** if `/data/adb/lspd/cli` is installed
 3. **Unlock Sysfs & Restart SystemUI**:
-   - Tap **Unlock Hardware Fuel Gauge** inside the app (applies live SELinux read-only rules and installs `/data/adb/modules/decimal_battery_sysfs` so permissions survive reboots)
-   - Tap **Restart SystemUI** in the **SYSTEM** tab
+   - Tap **Unlock fuel gauge** inside the app (applies live SELinux read-only rules and installs `/data/adb/modules/decimal_battery_sysfs` so permissions survive reboots)
+   - Tap **Restart SystemUI** in the **System** tab
 
 ---
 
 ## Troubleshooting & FAQ
 
 - **Status pill shows whole numbers or integer fallback?**
-  Tap **SYSTEM -> Unlock Hardware Fuel Gauge** and check whether `Direct Sysfs Access` turns green (`Unlocked (0.01%)`). If your kernel stores raw SOC under a different node name, expand **Power Supply Inspector** and open an [OEM Support Request](.github/ISSUE_TEMPLATE/oem_support.yml).
+  Tap **System → Unlock fuel gauge** and check whether **Fuel gauge** says `Unlocked`. If your kernel stores raw SOC under a different node name, expand **Kernel power supplies** and open an [OEM Support Request](.github/ISSUE_TEMPLATE/oem_support.yml).
 - **Sliders or formatting toggles don't update immediately?**
   Ensure **Decimal Battery** itself (`com.mahanytt.decimalbattery`) and `com.android.systemui` are both enabled in Vector/LSPosed so `XSharedPreferences` and `ACTION_SETTINGS_CHANGED` stay synced.
-- **Note on APK Signatures**:
-  Pre-built GitHub releases (`v1.1.0`, `v1.2.0`) are signed with the fallback build key until a dedicated release keystore secret is configured in GitHub Actions, so upgrading between them works seamlessly. Future releases signed with a dedicated keystore will require uninstalling and reinstalling once if Android reports a signature mismatch.
+- **Android refuses to update from v1.2.0?**
+  `v1.2.0` was signed with a temporary CI key. Uninstall it once, then install the current version. `v1.1.0` and `v1.3.0` onwards share the same key (SHA-256 `8fe7a4ae…5dbfa2`) and update in place.
 
 ---
 
@@ -109,7 +111,7 @@ Requires **JDK 21** and **Android SDK 37.2** (`minSdk 33`, `targetSdk 37`).
 ```bash
 git clone https://github.com/MahanYTT/DecimalBattery.git
 cd DecimalBattery
-./gradlew :app:assembleDebug :app:assembleRelease
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 ```
 
 Optional release signing environment variables (supported both locally and via GitHub Actions repository secrets):

@@ -4,19 +4,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
-import android.text.SpannableStringBuilder
-import android.text.Spanned
-import java.io.File
-import java.util.Locale
+import android.os.SystemClock
+import java.io.FileInputStream
+import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.floor
-import kotlin.math.roundToInt
 
 enum class FuelGaugeBackend(val displayName: String, val badgeLabel: String) {
     SAMSUNG_MAX77775("Samsung max77775 raw_soc", "MAX77775 \u00B7 0.01%"),
-    OEM_RAW_SOC("Hardware capacity_raw / soc_decimal", "HW RAW_SOC"),
-    CHARGE_COUNTER("BatteryManager charge_counter", "CHARGE_COUNTER"),
-    INTEGER_FALLBACK("Android OS integer fallback", "OS INTEGER")
+    OEM_RAW_SOC("Hardware capacity_raw / soc_decimal", "Hardware raw SOC"),
+    CHARGE_COUNTER("BatteryManager charge_counter", "Charge counter"),
+    INTEGER_FALLBACK("Android OS integer fallback", "Whole percent only")
 }
 
 data class BatterySnapshot(
@@ -24,11 +22,16 @@ data class BatterySnapshot(
     val intCapacity: Int,
     val rawSoc: Int?,
     val capacityMax: Int?,
-    val chargeCounterUah: Long?,
-    val chargeFullUah: Long?,
     val source: String,
     val backend: FuelGaugeBackend = FuelGaugeBackend.INTEGER_FALLBACK
-)
+) {
+    /** One UI adds its "!" next to the number at this level while the phone is off the charger. */
+    val isCritical: Boolean get() = intCapacity <= CRITICAL_LEVEL
+
+    companion object {
+        const val CRITICAL_LEVEL = 4
+    }
+}
 
 data class HardwareTelemetry(
     val snapshot: BatterySnapshot,
@@ -44,360 +47,254 @@ data class HardwareTelemetry(
  * Multi-OEM hardware fuel gauge reader:
  * 1. Samsung sec_battery (`batt_read_raw_soc` / `batt_capacity_max`) using the exact
  *    kernel scaling formula: `clamp(batt_read_raw_soc * 10.0 / batt_capacity_max, 0.0, 100.0)`
- * 2. Pixel / Maxim / Qualcomm / Xiaomi / OnePlus / Nothing / Motorola (`capacity_raw` / `soc_decimal`)
- *    auto-calibrated against OS integer `capacity` (supports 0.01%, 0.1%, 0.001%, and Q8.8 RepSOC)
+ * 2. Pixel / Maxim / Qualcomm / Xiaomi / OnePlus / Nothing / Motorola (`capacity_raw` / `soc_decimal`),
+ *    see [RawSocCalibration]
  * 3. Universal Android `charge_counter / charge_full` fallback anchored to OS `capacity`
  */
 object FuelGaugeReader {
-    private const val SYSFS_BATTERY = "/sys/class/power_supply/battery"
-    private const val SYSFS_SAMSUNG_RESOLVED =
+    private const val BATTERY = "/sys/class/power_supply/battery"
+    private const val BATTERY_RESOLVED =
         "/sys/devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply/battery"
+    private const val DEFAULT_CAPACITY_MAX = 978
+    private val CAPACITY_MAX_RANGE = 800..1050
+    private const val CAPACITY_MAX_TTL_MS = 60_000L
+    private const val MISSING_NODE_RETRY_MS = 10_000L
+    private const val DEFAULT_CACHE_MS = 150L
 
-    private val OEM_POWER_SUPPLY_DIRS = listOf(
-        "/sys/class/power_supply/battery",
-        SYSFS_SAMSUNG_RESOLVED,
-        "/sys/class/power_supply/bms",
-        "/sys/class/power_supply/maxfg",
-        "/sys/class/power_supply/max1720x_battery",
-        "/sys/class/power_supply/fg",
-        "/sys/class/power_supply/fuelgauge",
-        "/sys/class/power_supply/qcom-battery"
+    /**
+     * A sysfs value that can live at one of several paths. It remembers which path answered, so a
+     * poll costs a single open() instead of probing every candidate, and leaves missing nodes
+     * alone for a while.
+     */
+    private class Node(private val candidates: List<String>) {
+        @Volatile
+        var path: String? = null
+            private set
+        @Volatile
+        private var retryAtMs = 0L
+
+        fun read(): String? {
+            path?.let { known ->
+                readFile(known)?.let { return it }
+                path = null
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (now < retryAtMs) return null
+            for (candidate in candidates) {
+                val value = readFile(candidate) ?: continue
+                path = candidate
+                return value
+            }
+            retryAtMs = now + MISSING_NODE_RETRY_MS
+            return null
+        }
+
+        fun readInt(): Int? = read()?.toIntOrNull()
+        fun readLong(): Long? = read()?.toLongOrNull()
+
+        fun forget() {
+            path = null
+            retryAtMs = 0L
+        }
+    }
+
+    private fun batteryNode(vararg names: String) =
+        Node(names.flatMap { listOf("$BATTERY/$it", "$BATTERY_RESOLVED/$it") })
+
+    private val capacityNode = batteryNode("capacity")
+    private val capacityMaxNode = batteryNode("batt_capacity_max")
+    private val samsungRawNode = batteryNode("batt_read_raw_soc")
+    private val chargeCounterNode = batteryNode("charge_counter")
+    private val chargeFullNode = batteryNode("charge_full", "charge_full_design")
+    private val voltageNode = batteryNode("voltage_now")
+    private val currentNode = batteryNode("current_now")
+    private val tempNode = batteryNode("temp")
+    private val statusNode = batteryNode("status")
+    private val genericRawNode = Node(
+        listOf(BATTERY, BATTERY_RESOLVED).plus(
+            listOf("bms", "maxfg", "max1720x_battery", "fg", "fuelgauge", "qcom-battery")
+                .map { "/sys/class/power_supply/$it" }
+        ).flatMap { listOf("$it/capacity_raw", "$it/soc_decimal") }
     )
-
-    private val GENERIC_RAW_NODES = listOf("capacity_raw", "soc_decimal")
+    private val allNodes = listOf(
+        capacityNode, capacityMaxNode, samsungRawNode, chargeCounterNode, chargeFullNode,
+        voltageNode, currentNode, tempNode, statusNode, genericRawNode
+    )
 
     @Volatile
     private var cachedSnapshot: BatterySnapshot? = null
     @Volatile
-    private var cachedTimestampMs: Long = 0L
+    private var cachedAtMs: Long = 0L
     @Volatile
     private var cachedCapacityMax: Int = 0
     @Volatile
-    private var cachedCapacityMaxTs: Long = 0L
+    private var capacityMaxAtMs: Long = 0L
     @Volatile
-    private var cachedChargeFull: Long = 5_000_000L
+    private var genericDivisor: Double? = null
+
+    /**
+     * How long [readSnapshot] may hand out the last reading. A background sampler raises this so
+     * draw calls never touch the fuel gauge themselves; see [resetCacheLifetime].
+     */
     @Volatile
-    private var cachedGenericNodePath: String? = null
+    var cacheLifetimeMs: Long = DEFAULT_CACHE_MS
 
-    private fun readSysfsInt(path: String): Int? {
+    fun resetCacheLifetime() {
+        cacheLifetimeMs = DEFAULT_CACHE_MS
+    }
+
+    /** Probe every node again on the next read, for example right after access was granted. */
+    fun forgetNodes() {
+        allNodes.forEach(Node::forget)
+        cachedAtMs = 0L
+    }
+
+    private fun readFile(path: String): String? {
         return try {
-            val f = File(path)
-            if (!f.canRead()) return null
-            f.readText().trim().toIntOrNull()
-        } catch (_: Throwable) {
+            FileInputStream(path).use { input ->
+                val buffer = ByteArray(64)
+                val length = input.read(buffer)
+                if (length <= 0) null else String(buffer, 0, length, Charsets.US_ASCII).trim().ifEmpty { null }
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
             null
         }
-    }
-
-    private fun readSysfsLong(path: String): Long? {
-        return try {
-            val f = File(path)
-            if (!f.canRead()) return null
-            f.readText().trim().toLongOrNull()
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun readSysfsString(path: String): String? {
-        return try {
-            val f = File(path)
-            if (!f.canRead()) return null
-            f.readText().trim().ifEmpty { null }
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun readFirstInt(vararg paths: String): Int? {
-        for (p in paths) {
-            val v = readSysfsInt(p)
-            if (v != null) return v
-        }
-        return null
-    }
-
-    private fun readFirstLong(vararg paths: String): Long? {
-        for (p in paths) {
-            val v = readSysfsLong(p)
-            if (v != null) return v
-        }
-        return null
     }
 
     private fun normalizeVoltageMv(raw: Int): Int = if (raw > 100_000) raw / 1000 else raw
 
     private fun normalizeCurrentMa(raw: Int): Int = if (abs(raw) >= 10_000) raw / 1000 else raw
 
-    private fun findGenericRawSoc(): Pair<String, Int>? {
-        cachedGenericNodePath?.let { path ->
-            val v = readSysfsInt(path)
-            if (v != null) return path to v
-            cachedGenericNodePath = null
-        }
-        for (dir in OEM_POWER_SUPPLY_DIRS) {
-            for (node in GENERIC_RAW_NODES) {
-                val path = "$dir/$node"
-                val v = readSysfsInt(path)
-                if (v != null) {
-                    cachedGenericNodePath = path
-                    return path to v
-                }
-            }
-        }
-        return null
+    private fun batteryManager(context: Context?): BatteryManager? = runCatching {
+        context?.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+    }.getOrNull()
+
+    private fun calibrateGeneric(raw: Int, osCapacity: Int?): Double? {
+        val reading = RawSocCalibration.calibrate(raw, osCapacity, genericDivisor) ?: return null
+        if (reading.certain) genericDivisor = reading.divisor
+        return reading.percent
     }
 
-    /**
-     * Auto-calibrates raw fuel gauge units (0.01%, Q8.8 Maxim RepSOC, 0.1%, 0.001%)
-     * against the OS integer battery percentage.
-     */
-    fun calibrateGenericRawSoc(raw: Int, osCapacity: Int?): Double? {
-        if (raw < 0) return null
-        val divisors = doubleArrayOf(100.0, 256.0, 10.0, 1000.0)
-        if (osCapacity != null && osCapacity in 0..100) {
-            var bestPct: Double? = null
-            var bestDiff = Double.MAX_VALUE
-            for (div in divisors) {
-                val pct = raw / div
-                if (pct in 0.0..100.5) {
-                    val diff = abs(floor(pct) - osCapacity)
-                    if (diff <= 1.2 && abs(pct - osCapacity) < bestDiff) {
-                        bestDiff = abs(pct - osCapacity)
-                        bestPct = pct.coerceIn(0.0, 100.0)
-                    }
-                }
-            }
-            if (bestPct != null) return bestPct
-        }
-        return when {
-            raw in 0..1000 -> (raw / 10.0).coerceIn(0.0, 100.0)
-            raw in 1001..10000 -> (raw / 100.0).coerceIn(0.0, 100.0)
-            raw in 10001..25600 -> (raw / 256.0).coerceIn(0.0, 100.0)
-            raw in 25601..100000 -> (raw / 1000.0).coerceIn(0.0, 100.0)
-            else -> null
-        }
-    }
+    fun canReadDirectSysfs(): Boolean =
+        samsungRawNode.readInt() != null || genericRawNode.readInt() != null
 
-    fun canReadDirectSysfs(): Boolean {
-        if (readFirstInt("$SYSFS_BATTERY/batt_read_raw_soc", "$SYSFS_SAMSUNG_RESOLVED/batt_read_raw_soc") != null) {
-            return true
-        }
-        return findGenericRawSoc() != null
-    }
-
-    /**
-     * Reads the current decimal battery percentage, cached briefly (150ms) so multiple
-     * UI draws in the same frame don't hammer sysfs.
-     */
+    /** Reads the current decimal percentage, or returns the last one while it is fresh enough. */
     fun readSnapshot(
         context: Context? = null,
         forceRefresh: Boolean = false,
-        fallbackCapMax: Int = 978
+        fallbackCapMax: Int = DEFAULT_CAPACITY_MAX
     ): BatterySnapshot {
-        val now = System.currentTimeMillis()
-        val prev = cachedSnapshot
-        if (!forceRefresh && prev != null && (now - cachedTimestampMs) < 150L) {
-            return prev
-        }
+        val now = SystemClock.elapsedRealtime()
+        val previous = cachedSnapshot
+        if (!forceRefresh && previous != null && now - cachedAtMs < cacheLifetimeMs) return previous
 
-        val bm = try {
-            context?.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-        } catch (_: Throwable) {
-            null
-        }
+        val osCapacity = capacityNode.readInt() ?: runCatching {
+            batteryManager(context)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        }.getOrNull()?.takeIf { it in 0..100 }
 
-        val sysCapacity = readFirstInt(
-            "$SYSFS_BATTERY/capacity",
-            "$SYSFS_SAMSUNG_RESOLVED/capacity"
-        ) ?: try {
-            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
-        } catch (_: Throwable) {
-            null
-        }
-
-        // Refresh capacity_max at most once every 60 seconds (only updates near full charge)
-        var capMax = cachedCapacityMax
-        if (capMax <= 0 || (now - cachedCapacityMaxTs) > 60_000L) {
-            val freshMax = readFirstInt(
-                "$SYSFS_BATTERY/batt_capacity_max",
-                "$SYSFS_SAMSUNG_RESOLVED/batt_capacity_max"
-            )
-            if (freshMax != null && freshMax in 800..1050) {
-                capMax = freshMax
-                cachedCapacityMax = freshMax
-                cachedCapacityMaxTs = now
-            }
-        }
-
-        val samsungRawSoc = readFirstInt(
-            "$SYSFS_BATTERY/batt_read_raw_soc",
-            "$SYSFS_SAMSUNG_RESOLVED/batt_read_raw_soc"
-        )
-        val chargeCounter = readFirstLong(
-            "$SYSFS_BATTERY/charge_counter",
-            "$SYSFS_SAMSUNG_RESOLVED/charge_counter"
-        ) ?: try {
-            bm?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)?.takeIf { it > 0L }
-        } catch (_: Throwable) {
-            null
-        }
-        val chargeFull = readFirstLong(
-            "$SYSFS_BATTERY/charge_full",
-            "$SYSFS_SAMSUNG_RESOLVED/charge_full",
-            "$SYSFS_BATTERY/charge_full_design",
-            "$SYSFS_SAMSUNG_RESOLVED/charge_full_design"
-        ) ?: cachedChargeFull
-        if (chargeFull > 100_000L) {
-            cachedChargeFull = chargeFull
-        }
-
-        val effectiveCapMax = if (capMax in 800..1050) capMax else fallbackCapMax.coerceIn(800, 1050)
-
-        val snap = when {
-            samsungRawSoc != null && samsungRawSoc >= 0 -> {
-                var scaled = (samsungRawSoc * 10.0 / effectiveCapMax).coerceIn(0.0, 100.0)
-                if (capMax <= 0 && sysCapacity != null && sysCapacity in 0..100) {
-                    val floorScaled = floor(scaled).toInt()
-                    if (abs(floorScaled - sysCapacity) == 1) {
-                        scaled = if (floorScaled < sysCapacity) sysCapacity.toDouble() else sysCapacity + 0.99
-                    }
-                }
-                val intCap = sysCapacity ?: floor(scaled).toInt().coerceIn(0, 100)
+        val snapshot = readSamsung(osCapacity, fallbackCapMax, now)
+            ?: readGeneric(osCapacity)
+            ?: readChargeCounter(context, osCapacity)
+            ?: (osCapacity ?: previous?.intCapacity ?: 50).let { level ->
                 BatterySnapshot(
-                    percent = scaled,
-                    intCapacity = intCap,
-                    rawSoc = samsungRawSoc,
-                    capacityMax = if (capMax > 0) capMax else effectiveCapMax,
-                    chargeCounterUah = chargeCounter,
-                    chargeFullUah = chargeFull,
-                    source = if (capMax > 0) "max77775 raw_soc" else "raw_soc (cached max)",
-                    backend = FuelGaugeBackend.SAMSUNG_MAX77775
+                    percent = level.toDouble(),
+                    intCapacity = level,
+                    rawSoc = null,
+                    capacityMax = null,
+                    source = "OS integer fallback"
                 )
             }
 
-            else -> {
-                val genericRaw = findGenericRawSoc()
-                val genericPct = genericRaw?.let { calibrateGenericRawSoc(it.second, sysCapacity) }
-                if (genericRaw != null && genericPct != null) {
-                    val nodeLabel = genericRaw.first.substringAfter("/power_supply/")
-                    val intCap = sysCapacity ?: floor(genericPct).toInt().coerceIn(0, 100)
-                    BatterySnapshot(
-                        percent = genericPct,
-                        intCapacity = intCap,
-                        rawSoc = genericRaw.second,
-                        capacityMax = null,
-                        chargeCounterUah = chargeCounter,
-                        chargeFullUah = chargeFull,
-                        source = nodeLabel,
-                        backend = FuelGaugeBackend.OEM_RAW_SOC
-                    )
-                } else if (chargeCounter != null && chargeCounter > 0L && chargeFull > 100_000L) {
-                    var pct = (chargeCounter * 100.0 / chargeFull).coerceIn(0.0, 100.0)
-                    val intCap = sysCapacity ?: floor(pct).toInt().coerceIn(0, 100)
-                    if (sysCapacity != null && sysCapacity in 0..100) {
-                        val frac = pct - floor(pct)
-                        if (floor(pct).toInt() != sysCapacity) {
-                            pct = (sysCapacity + frac).coerceIn(0.0, 100.0)
-                        }
-                    }
-                    BatterySnapshot(
-                        percent = pct,
-                        intCapacity = intCap,
-                        rawSoc = null,
-                        capacityMax = null,
-                        chargeCounterUah = chargeCounter,
-                        chargeFullUah = chargeFull,
-                        source = "charge_counter / charge_full",
-                        backend = FuelGaugeBackend.CHARGE_COUNTER
-                    )
-                } else {
-                    val intCap = sysCapacity ?: prev?.intCapacity ?: 50
-                    BatterySnapshot(
-                        percent = intCap.toDouble(),
-                        intCapacity = intCap,
-                        rawSoc = null,
-                        capacityMax = null,
-                        chargeCounterUah = null,
-                        chargeFullUah = null,
-                        source = "OS integer fallback",
-                        backend = FuelGaugeBackend.INTEGER_FALLBACK
-                    )
-                }
+        cachedSnapshot = snapshot
+        cachedAtMs = now
+        return snapshot
+    }
+
+    private fun readSamsung(osCapacity: Int?, fallbackCapMax: Int, now: Long): BatterySnapshot? {
+        val raw = samsungRawNode.readInt()?.takeIf { it >= 0 } ?: return null
+
+        // batt_capacity_max only moves when a full charge recalibrates it.
+        if (cachedCapacityMax == 0 || now - capacityMaxAtMs > CAPACITY_MAX_TTL_MS) {
+            capacityMaxNode.readInt()?.takeIf { it in CAPACITY_MAX_RANGE }?.let {
+                cachedCapacityMax = it
+                capacityMaxAtMs = now
             }
         }
+        val exactMax = cachedCapacityMax.takeIf { it > 0 }
+        val capacityMax = exactMax ?: fallbackCapMax.coerceIn(CAPACITY_MAX_RANGE)
 
-        cachedSnapshot = snap
-        cachedTimestampMs = now
-        return snap
+        var percent = samsungPercent(raw, capacityMax)
+        if (exactMax == null && osCapacity != null) {
+            // With a guessed maximum the result can sit just across a whole percent from the OS.
+            val whole = floor(percent).toInt()
+            if (whole == osCapacity - 1) percent = osCapacity.toDouble()
+            if (whole == osCapacity + 1) percent = osCapacity + 0.99
+        }
+        return BatterySnapshot(
+            percent = percent,
+            intCapacity = osCapacity ?: floor(percent).toInt(),
+            rawSoc = raw,
+            capacityMax = capacityMax,
+            source = if (exactMax != null) "max77775 raw_soc" else "raw_soc (cached max)",
+            backend = FuelGaugeBackend.SAMSUNG_MAX77775
+        )
     }
 
-    fun toHundredths(percent: Double): Int {
-        return (percent.coerceIn(0.0, 100.0) * 100.0).roundToInt()
+    private fun samsungPercent(raw: Int, capacityMax: Int): Double =
+        (raw * 10.0 / capacityMax).coerceIn(0.0, 100.0)
+
+    private fun readGeneric(osCapacity: Int?): BatterySnapshot? {
+        val raw = genericRawNode.readInt() ?: return null
+        val percent = calibrateGeneric(raw, osCapacity) ?: return null
+        return BatterySnapshot(
+            percent = percent,
+            intCapacity = osCapacity ?: floor(percent).toInt(),
+            rawSoc = raw,
+            capacityMax = null,
+            source = genericRawNode.path?.substringAfter("/power_supply/") ?: "capacity_raw",
+            backend = FuelGaugeBackend.OEM_RAW_SOC
+        )
     }
 
-    /**
-     * Formats the numeric percentage without '%' (e.g. "41.2" or "41.25", or "41,2").
-     * Truncates to tenths/hundredths matching kernel floor behavior so 18.96% displays
-     * as 18.9 (or 18.96) rather than rounding up to 19.0 while the OS reports 18%.
-     */
-    fun formatNumber(
-        percent: Double,
-        decimalPlaces: Int,
-        keepHundredClean: Boolean = false,
-        useCommaDecimal: Boolean = false
-    ): String {
-        val clamped = percent.coerceIn(0.0, 100.0)
-        if (keepHundredClean && clamped >= 99.99) {
-            return "100"
+    private fun readChargeCounter(context: Context?, osCapacity: Int?): BatterySnapshot? {
+        val counter = chargeCounterNode.readLong() ?: runCatching {
+            batteryManager(context)?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+        }.getOrNull()
+        val full = chargeFullNode.readLong()?.takeIf { it > 100_000L } ?: ratedCapacityUah(context)
+        if (counter == null || counter <= 0L || full == null) return null
+
+        var percent = (counter * 100.0 / full).coerceIn(0.0, 100.0)
+        val whole = floor(percent)
+        if (osCapacity != null && whole.toInt() != osCapacity) {
+            percent = (osCapacity + (percent - whole)).coerceIn(0.0, 100.0)
         }
-        val formatted = if (decimalPlaces <= 1) {
-            val tenths = floor(clamped * 10.0 + 1e-6) / 10.0
-            String.format(Locale.US, "%.1f", tenths)
-        } else {
-            val hundredths = floor(clamped * 100.0 + 1e-6) / 100.0
-            String.format(Locale.US, "%.2f", hundredths)
-        }
-        return if (useCommaDecimal) formatted.replace('.', ',') else formatted
+        return BatterySnapshot(
+            percent = percent,
+            intCapacity = osCapacity ?: whole.toInt(),
+            rawSoc = null,
+            capacityMax = null,
+            source = "charge_counter / charge_full",
+            backend = FuelGaugeBackend.CHARGE_COUNTER
+        )
     }
 
-    fun formatPercent(
-        percent: Double,
-        decimalPlaces: Int,
-        keepHundredClean: Boolean = false,
-        useCommaDecimal: Boolean = false
-    ): String {
-        return formatNumber(percent, decimalPlaces, keepHundredClean, useCommaDecimal) + "%"
-    }
+    @Volatile
+    private var cachedRatedCapacityUah: Long? = null
 
-    /**
-     * Replaces an integer battery percentage occurrence (like "41%" or "41 %") inside a
-     * larger UI string while preserving existing Spannable styles if present.
-     */
-    fun replaceIntegerPercentInText(
-        original: CharSequence,
-        intLevel: Int,
-        decimalPercentWithSign: String
-    ): CharSequence {
-        val str = original.toString()
-        if (str.contains(decimalPercentWithSign)) return original
-
-        val regex = Regex("(?<![\\d.,])$intLevel(\\s?)%(?!\\d)")
-        val match = regex.find(str) ?: return original
-
-        val replacement = if (match.groupValues[1].isNotEmpty()) {
-            decimalPercentWithSign.dropLast(1) + match.groupValues[1] + "%"
-        } else {
-            decimalPercentWithSign
-        }
-
-        return if (original is Spanned) {
-            SpannableStringBuilder(original).apply {
-                replace(match.range.first, match.range.last + 1, replacement)
-            }
-        } else {
-            str.replaceRange(match.range, replacement)
-        }
+    /** The battery size the manufacturer ships in the framework's power profile. */
+    private fun ratedCapacityUah(context: Context?): Long? {
+        cachedRatedCapacityUah?.let { return it.takeIf { size -> size > 0L } }
+        if (context == null) return null
+        val size = runCatching {
+            val profile = Class.forName("com.android.internal.os.PowerProfile")
+            val mah = profile.getMethod("getBatteryCapacity")
+                .invoke(profile.getConstructor(Context::class.java).newInstance(context)) as Double
+            (mah * 1000.0).toLong()
+        }.getOrDefault(0L)
+        cachedRatedCapacityUah = size
+        return size.takeIf { it > 100_000L }
     }
 
     private fun statusCodeToString(code: Int): String? = when (code) {
@@ -409,123 +306,95 @@ object FuelGaugeReader {
     }
 
     /**
-     * Reads complete hardware telemetry for the companion app dashboard.
-     * Combines Android sticky ACTION_BATTERY_CHANGED + BatteryManager current_now (always
-     * available with zero root required) with direct sysfs or root fuel gauge telemetry.
+     * Reads complete hardware telemetry for the companion app dashboard. The sticky battery
+     * broadcast and BatteryManager always work; sysfs or root add precision when available.
      */
     fun readTelemetry(context: Context): HardwareTelemetry {
         val sticky = runCatching {
             context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         }.getOrNull()
-        val bm = runCatching {
-            context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-        }.getOrNull()
+        val osVoltageMv = sticky?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }
+        val osTempC = sticky?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            ?.takeIf { it in -499..1499 }?.div(10.0)
+        val osStatus = sticky?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)?.let(::statusCodeToString)
+        val osCurrentMa = runCatching {
+            batteryManager(context)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        }.getOrNull()?.takeIf { it != Int.MIN_VALUE && abs(it) <= 20_000_000 }?.let(::normalizeCurrentMa)
 
-        val stickyVoltageMv = sticky?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }
-        val stickyTempC = sticky?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
-            ?.takeIf { it > -500 && it < 1500 }?.div(10.0)
-        val stickyStatus = sticky?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)?.let(::statusCodeToString)
-        val stickyLevel = sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)?.takeIf { it in 0..100 }
-        val bmCurrentMa = runCatching {
-            val uA = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
-            if (uA == Int.MIN_VALUE || abs(uA) > 20_000_000) null
-            else if (abs(uA) >= 10_000) uA / 1000 else uA
-        }.getOrNull()
-
-        val direct = canReadDirectSysfs()
-        if (direct) {
-            val snap = readSnapshot(context, forceRefresh = true)
-            val vMv = readFirstInt("$SYSFS_BATTERY/voltage_now", "$SYSFS_SAMSUNG_RESOLVED/voltage_now")?.let(::normalizeVoltageMv)
-                ?: stickyVoltageMv
-            val cMa = readFirstInt("$SYSFS_BATTERY/current_now", "$SYSFS_SAMSUNG_RESOLVED/current_now")?.let(::normalizeCurrentMa)
-                ?: bmCurrentMa
-            val tempC = readFirstInt("$SYSFS_BATTERY/temp", "$SYSFS_SAMSUNG_RESOLVED/temp")?.div(10.0)
-                ?: stickyTempC
-            val status = readSysfsString("$SYSFS_BATTERY/status")
-                ?: readSysfsString("$SYSFS_SAMSUNG_RESOLVED/status")
-                ?: stickyStatus
-            val watts = if (vMv != null && cMa != null) (vMv * cMa) / 1_000_000.0 else null
-            return HardwareTelemetry(
-                snapshot = snap,
-                voltageMv = vMv,
-                currentMa = cMa,
-                powerWatts = watts,
-                tempCelsius = tempC,
-                status = status,
-                directSysfsReadable = true
+        if (canReadDirectSysfs()) {
+            return telemetry(
+                snapshot = readSnapshot(context, forceRefresh = true),
+                voltageMv = voltageNode.readInt()?.let(::normalizeVoltageMv) ?: osVoltageMv,
+                currentMa = currentNode.readInt()?.let(::normalizeCurrentMa) ?: osCurrentMa,
+                tempCelsius = tempNode.readInt()?.div(10.0) ?: osTempC,
+                status = statusNode.read() ?: osStatus,
+                direct = true
             )
         }
 
-        // Try root fallback if app has root granted, else combine BatteryManager + sticky broadcast
-        val rootData = RootHelper.readFuelGaugeViaRoot()
-        if (rootData != null) {
-            val rawSoc = rootData["raw"]?.toIntOrNull()
-            val genRaw = rootData["gen_raw"]?.toIntOrNull()
-            val genNode = rootData["gen_node"]?.takeIf { it.isNotBlank() }
-            val capMax = rootData["max"]?.toIntOrNull() ?: 978
-            val cap = rootData["cap"]?.toIntOrNull() ?: stickyLevel
-            val cc = rootData["cc"]?.toLongOrNull()
-            val cf = rootData["cf"]?.toLongOrNull() ?: 5_000_000L
-            val vMv = rootData["v"]?.toIntOrNull()?.let(::normalizeVoltageMv) ?: stickyVoltageMv
-            val cMa = rootData["c"]?.toIntOrNull()?.let(::normalizeCurrentMa) ?: bmCurrentMa
-            val temp = rootData["t"]?.toIntOrNull()?.div(10.0) ?: stickyTempC
-            val status = rootData["st"]?.takeIf { it.isNotBlank() } ?: stickyStatus
-
-            val snap = when {
-                rawSoc != null -> {
-                    val scaled = (rawSoc * 10.0 / capMax).coerceIn(0.0, 100.0)
-                    BatterySnapshot(
-                        percent = scaled,
-                        intCapacity = cap ?: floor(scaled).toInt(),
-                        rawSoc = rawSoc,
-                        capacityMax = capMax,
-                        chargeCounterUah = cc,
-                        chargeFullUah = cf,
-                        source = "max77775 (root)",
-                        backend = FuelGaugeBackend.SAMSUNG_MAX77775
-                    )
-                }
-                genRaw != null && genNode != null -> {
-                    val scaled = calibrateGenericRawSoc(genRaw, cap) ?: (cap ?: 0).toDouble()
-                    BatterySnapshot(
-                        percent = scaled,
-                        intCapacity = cap ?: floor(scaled).toInt(),
-                        rawSoc = genRaw,
-                        capacityMax = null,
-                        chargeCounterUah = cc,
-                        chargeFullUah = cf,
-                        source = "$genNode (root)",
-                        backend = FuelGaugeBackend.OEM_RAW_SOC
-                    )
-                }
-                else -> readSnapshot(context, forceRefresh = true)
-            }
-            val watts = if (vMv != null && cMa != null) (vMv * cMa) / 1_000_000.0 else null
-            return HardwareTelemetry(
-                snapshot = snap,
-                voltageMv = vMv,
-                currentMa = cMa,
-                powerWatts = watts,
-                tempCelsius = temp,
-                status = status,
-                directSysfsReadable = false
+        val root = RootHelper.readFuelGaugeViaRoot()
+        if (root != null) {
+            val osLevel = root["cap"]?.toIntOrNull()
+                ?: sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)?.takeIf { it in 0..100 }
+            return telemetry(
+                snapshot = rootSnapshot(root, osLevel) ?: readSnapshot(context, forceRefresh = true),
+                voltageMv = root["v"]?.toIntOrNull()?.let(::normalizeVoltageMv) ?: osVoltageMv,
+                currentMa = root["c"]?.toIntOrNull()?.let(::normalizeCurrentMa) ?: osCurrentMa,
+                tempCelsius = root["t"]?.toIntOrNull()?.div(10.0) ?: osTempC,
+                status = root["st"]?.ifBlank { null } ?: osStatus,
+                direct = false
             )
         }
 
-        val snap = readSnapshot(context, forceRefresh = true)
-        val watts = if (stickyVoltageMv != null && bmCurrentMa != null) {
-            (stickyVoltageMv * bmCurrentMa) / 1_000_000.0
-        } else {
-            null
-        }
-        return HardwareTelemetry(
-            snapshot = snap,
-            voltageMv = stickyVoltageMv,
-            currentMa = bmCurrentMa,
-            powerWatts = watts,
-            tempCelsius = stickyTempC,
-            status = stickyStatus,
-            directSysfsReadable = false
+        return telemetry(
+            snapshot = readSnapshot(context, forceRefresh = true),
+            voltageMv = osVoltageMv,
+            currentMa = osCurrentMa,
+            tempCelsius = osTempC,
+            status = osStatus,
+            direct = false
         )
     }
+
+    private fun rootSnapshot(root: Map<String, String>, osLevel: Int?): BatterySnapshot? {
+        root["raw"]?.toIntOrNull()?.let { raw ->
+            val capacityMax = root["max"]?.toIntOrNull()?.takeIf { it in CAPACITY_MAX_RANGE } ?: DEFAULT_CAPACITY_MAX
+            val percent = samsungPercent(raw, capacityMax)
+            return BatterySnapshot(
+                percent = percent,
+                intCapacity = osLevel ?: floor(percent).toInt(),
+                rawSoc = raw,
+                capacityMax = capacityMax,
+                source = "max77775 (root)",
+                backend = FuelGaugeBackend.SAMSUNG_MAX77775
+            )
+        }
+        val raw = root["gen_raw"]?.toIntOrNull() ?: return null
+        val percent = calibrateGeneric(raw, osLevel) ?: return null
+        return BatterySnapshot(
+            percent = percent,
+            intCapacity = osLevel ?: floor(percent).toInt(),
+            rawSoc = raw,
+            capacityMax = null,
+            source = "${root["gen_node"] ?: "capacity_raw"} (root)",
+            backend = FuelGaugeBackend.OEM_RAW_SOC
+        )
+    }
+
+    private fun telemetry(
+        snapshot: BatterySnapshot,
+        voltageMv: Int?,
+        currentMa: Int?,
+        tempCelsius: Double?,
+        status: String?,
+        direct: Boolean
+    ) = HardwareTelemetry(
+        snapshot = snapshot,
+        voltageMv = voltageMv,
+        currentMa = currentMa,
+        powerWatts = if (voltageMv != null && currentMa != null) voltageMv * currentMa.toDouble() / 1_000_000.0 else null,
+        tempCelsius = tempCelsius,
+        status = status,
+        directSysfsReadable = direct
+    )
 }

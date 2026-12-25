@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Help expand multi-OEM fuel-gauge and SystemUI hook support!
-        Run **Decimal Battery -> SYSTEM -> Copy Diagnostic Report (Markdown)** and paste it below.
+        Run **Decimal Battery → System → Copy diagnostic report** and paste it below.
   - type: input
     id: rom
     attributes:
