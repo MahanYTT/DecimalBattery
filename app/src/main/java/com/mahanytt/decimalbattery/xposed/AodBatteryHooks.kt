@@ -5,8 +5,9 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
-import com.mahanytt.decimalbattery.core.FuelGaugeReader
+import com.mahanytt.decimalbattery.core.BatteryFormat
 import com.mahanytt.decimalbattery.core.XposedConfig
+import com.mahanytt.decimalbattery.core.percent
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -50,17 +51,9 @@ object AodBatteryHooks {
                         if (!cfg.enabled || !cfg.aodEnabled) return
                         val res = param.result as? CharSequence ?: return
                         val level = param.args[0] as? Int ?: return
-                        val snap = FuelGaugeReader.readSnapshot(
-                            forceRefresh = false,
-                            fallbackCapMax = cfg.fallbackCapacityMax
-                        )
-                        val decPct = FuelGaugeReader.formatPercent(
-                            snap.percent,
-                            cfg.decimalPlaces,
-                            cfg.keepHundredClean,
-                            cfg.useCommaDecimal
-                        )
-                        param.result = FuelGaugeReader.replaceIntegerPercentInText(res, level, decPct).toString()
+                        val snap = cfg.snapshot()
+                        val decPct = cfg.percent(snap.percent)
+                        param.result = BatteryFormat.replaceIntegerPercent(res, level, decPct).toString()
                     }
                 }
             )
@@ -73,18 +66,9 @@ object AodBatteryHooks {
                     runCatching {
                         val tv = XposedHelpers.callMethod(param.thisObject, "getBatteryTextView") as? TextView ?: return
                         val text = tv.text ?: return
-                        val snap = FuelGaugeReader.readSnapshot(
-                            context = tv.context,
-                            forceRefresh = false,
-                            fallbackCapMax = cfg.fallbackCapacityMax
-                        )
-                        val decPct = FuelGaugeReader.formatPercent(
-                            snap.percent,
-                            cfg.decimalPlaces,
-                            cfg.keepHundredClean,
-                            cfg.useCommaDecimal
-                        )
-                        val replaced = FuelGaugeReader.replaceIntegerPercentInText(text, snap.intCapacity, decPct)
+                        val snap = cfg.snapshot(tv.context)
+                        val decPct = cfg.percent(snap.percent)
+                        val replaced = BatteryFormat.replaceIntegerPercent(text, snap.intCapacity, decPct)
                         if (replaced.toString() != text.toString()) {
                             tv.text = replaced
                         }
@@ -108,16 +92,13 @@ object AodBatteryHooks {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val cfg = XposedConfig.get()
                     if (!cfg.enabled || !cfg.aodEnabled) return
-                    val snap = FuelGaugeReader.readSnapshot(
-                        forceRefresh = false,
-                        fallbackCapMax = cfg.fallbackCapacityMax
-                    )
-                    val decPct = FuelGaugeReader.formatPercent(snap.percent, cfg.decimalPlaces, cfg.keepHundredClean, cfg.useCommaDecimal)
+                    val snap = cfg.snapshot()
+                    val decPct = cfg.percent(snap.percent)
                     for (fieldName in arrayOf("r", "s", "u")) {
                         runCatching {
                             val tv = XposedHelpers.getObjectField(param.thisObject, fieldName) as? TextView ?: return@runCatching
                             val txt = tv.text ?: return@runCatching
-                            val updated = FuelGaugeReader.replaceIntegerPercentInText(txt, snap.intCapacity, decPct)
+                            val updated = BatteryFormat.replaceIntegerPercent(txt, snap.intCapacity, decPct)
                             if (updated.toString() != txt.toString()) {
                                 tv.text = updated
                             }

@@ -9,8 +9,8 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
-import com.mahanytt.decimalbattery.core.FuelGaugeReader
 import com.mahanytt.decimalbattery.core.XposedConfig
+import com.mahanytt.decimalbattery.core.number
 import java.lang.ref.WeakReference
 
 /**
@@ -26,7 +26,7 @@ object DeviceCareBatteryHooks {
     fun init(lpparam: XC_LoadPackage.LoadPackageParam) {
         val cl = lpparam.classLoader
         hookBatteryInfoProgressView(cl)
-        hookSettingsLibUtils(cl)
+        hookSettingsLibPercentage(cl, TAG, { it.settingsEnabled })
     }
 
     fun onConfigChanged() {
@@ -62,12 +62,8 @@ object DeviceCareBatteryHooks {
 
         runCatching {
             val tv = XposedHelpers.getObjectField(progressView, "mPercentTv") as? TextView ?: return
-            val snap = FuelGaugeReader.readSnapshot(
-                context = tv.context,
-                forceRefresh = true,
-                fallbackCapMax = cfg.fallbackCapacityMax
-            )
-            val decNum = FuelGaugeReader.formatNumber(snap.percent, cfg.decimalPlaces, cfg.keepHundredClean, cfg.useCommaDecimal)
+            val snap = cfg.snapshot(tv.context, fresh = true)
+            val decNum = cfg.number(snap.percent)
             val current = tv.text
 
             // Preserve Samsung's Spanned styling (e.g. smaller '%' RelativeSizeSpan)
@@ -117,40 +113,5 @@ object DeviceCareBatteryHooks {
             }
         }
         mainHandler.postDelayed(ticker, XposedConfig.get().updateIntervalMs.coerceIn(1000L, 10000L))
-    }
-
-    private fun hookSettingsLibUtils(cl: ClassLoader) {
-        runCatching {
-            val utilsCls = XposedHelpers.findClassIfExists("com.android.settingslib.Utils", cl) ?: return
-            XposedHelpers.findAndHookMethod(
-                utilsCls,
-                "formatPercentage",
-                Int::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val cfg = XposedConfig.get()
-                        if (!cfg.enabled || !cfg.settingsEnabled) return
-                        val level = param.args[0] as? Int ?: return
-                        val snap = FuelGaugeReader.readSnapshot(
-                            forceRefresh = false,
-                            fallbackCapMax = cfg.fallbackCapacityMax
-                        )
-                        if (level != snap.intCapacity) return
-                        val isBatteryCaller = Throwable().stackTrace.take(10).any { frame ->
-                            val cn = frame.className.lowercase()
-                            cn.contains("battery") || cn.contains("fuelgauge") || cn.contains("charging")
-                        }
-                        if (isBatteryCaller) {
-                            param.result = FuelGaugeReader.formatPercent(
-                                snap.percent,
-                                cfg.decimalPlaces,
-                                cfg.keepHundredClean,
-                                cfg.useCommaDecimal
-                            )
-                        }
-                    }
-                }
-            )
-        }
     }
 }

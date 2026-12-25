@@ -9,22 +9,29 @@ import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import com.mahanytt.decimalbattery.R
 
-object InstrumentPalette {
-    val BgCarbon = Color(0xFF0A0A0B)
-    val SurfaceMachined = Color(0xFF141416)
-    val SurfaceElevated = Color(0xFF1B1B1F)
-    val WellRecessed = Color(0xFF0E0E10)
-    val HairlineBorder = Color(0xFF26262B)
-    val HairlineBright = Color(0xFF34343B)
+object Palette {
+    val Background = Color(0xFF0A0A0B)
+    val Card = Color(0xFF141416)
+    val Raised = Color(0xFF232328)
+    val Well = Color(0xFF0D0D0F)
+    val Hairline = Color(0xFF26262B)
+    val HairlineBright = Color(0xFF3A3A42)
 
-    val BoneWhite = Color(0xFFF5F5F0)
-    val TitaniumGray = Color(0xFF94949C)
-    val MutedSteel = Color(0xFF5C5C64)
+    val Text = Color(0xFFF5F5F0)
+    val TextMuted = Color(0xFFA0A0A8)
 
-    val SignalVolt = Color(0xFFC8FF32)
-    val OnSignalVolt = Color(0xFF0A0D02)
-    val SignalOrange = Color(0xFFFF5A1F)
-    val SignalCyan = Color(0xFF4ADE80)
+    val Volt = Color(0xFFC8FF32)
+    val OnVolt = Color(0xFF0A0D02)
+    val Amber = Color(0xFFFFB648)
+    val Red = Color(0xFFFF5B4A)
+}
+
+/** Colour follows what the battery is doing: nothing special, charging, low or critical. */
+fun batteryColor(percent: Double, charging: Boolean): Color = when {
+    charging -> Palette.Volt
+    percent < 5.0 -> Palette.Red
+    percent < 16.0 -> Palette.Amber
+    else -> Palette.Text
 }
 
 @OptIn(ExperimentalTextApi::class)
@@ -95,13 +102,21 @@ val MonoFont = FontFamily(
 )
 
 val DecimalBatteryDarkScheme = darkColorScheme(
-    primary = InstrumentPalette.SignalVolt,
-    onPrimary = InstrumentPalette.OnSignalVolt,
-    secondary = InstrumentPalette.SignalOrange,
-    background = InstrumentPalette.BgCarbon,
-    surface = InstrumentPalette.SurfaceMachined,
-    surfaceVariant = InstrumentPalette.SurfaceElevated,
-    onBackground = InstrumentPalette.BoneWhite,
-    onSurface = InstrumentPalette.BoneWhite,
-    outline = InstrumentPalette.HairlineBorder
+    primary = Palette.Volt,
+    onPrimary = Palette.OnVolt,
+    secondary = Palette.Amber,
+    error = Palette.Red,
+    background = Palette.Background,
+    surface = Palette.Card,
+    surfaceVariant = Palette.Raised,
+    onBackground = Palette.Text,
+    onSurface = Palette.Text,
+    onSurfaceVariant = Palette.TextMuted,
+    outline = Palette.HairlineBright,
+    inverseSurface = Palette.Raised,
+    inverseOnSurface = Palette.Text,
+    inversePrimary = Palette.Volt
 )
+
+/** Fixed-width digits, so live numbers don't shift sideways as they tick. */
+const val TABULAR = "tnum"

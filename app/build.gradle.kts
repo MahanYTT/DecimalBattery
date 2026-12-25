@@ -17,8 +17,8 @@ android {
         applicationId = "com.mahanytt.decimalbattery"
         minSdk = 33
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
     }
 
     signingConfigs {
@@ -74,4 +74,6 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation("androidx.compose.ui:ui:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.0")
+
+    testImplementation("junit:junit:4.13.2")
 }

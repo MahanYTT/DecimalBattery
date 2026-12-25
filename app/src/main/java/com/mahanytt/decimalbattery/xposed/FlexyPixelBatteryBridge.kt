@@ -12,7 +12,6 @@ import android.graphics.drawable.Drawable
 import android.os.PowerManager
 import android.view.View
 import com.mahanytt.decimalbattery.core.DecimalBatterySettings
-import com.mahanytt.decimalbattery.core.FuelGaugeReader
 import com.mahanytt.decimalbattery.core.XposedConfig
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -199,11 +198,7 @@ object FlexyPixelBatteryBridge {
                         if (isIconOnlyMode()) return
                         val charging = param.args[0] as? Boolean ?: false
                         val ctx = appContextProvider() ?: appContextRef.get()
-                        val snap = FuelGaugeReader.readSnapshot(
-                            context = ctx,
-                            forceRefresh = false,
-                            fallbackCapMax = cfg.fallbackCapacityMax
-                        )
+                        val snap = cfg.snapshot(ctx)
                         param.result = PixelStyleBatteryRenderer.computeBodyAndCapWidthUnits(
                             snap = snap,
                             cfg = cfg,
@@ -224,11 +219,7 @@ object FlexyPixelBatteryBridge {
                     if (!cfg.enabled || !cfg.statusBarEnabled || !isNativeBridgeEnabled()) return
                     val hasAttr = param.args.getOrNull(1) != null
                     val ctx = appContextProvider() ?: appContextRef.get()
-                    val snap = FuelGaugeReader.readSnapshot(
-                        context = ctx,
-                        forceRefresh = false,
-                        fallbackCapMax = cfg.fallbackCapacityMax
-                    )
+                    val snap = cfg.snapshot(ctx)
                     param.result = PixelStyleBatteryRenderer.computeTextOnlyWidthUnits(
                         snap = snap,
                         cfg = cfg,
@@ -280,11 +271,7 @@ object FlexyPixelBatteryBridge {
                         if (bounds.isEmpty) return
 
                         val ctx = appContextProvider() ?: appContextRef.get()
-                        val snap = FuelGaugeReader.readSnapshot(
-                            context = ctx,
-                            forceRefresh = false,
-                            fallbackCapMax = cfg.fallbackCapacityMax
-                        )
+                        val snap = cfg.snapshot(ctx)
                         PixelStyleBatteryRenderer.draw(
                             canvas = canvas,
                             bounds = bounds,
@@ -357,14 +344,6 @@ object FlexyPixelBatteryBridge {
         return lum > 128f
     }
 
-    private fun getIntFieldOr(obj: Any, name: String, default: Int): Int {
-        return runCatching { XposedHelpers.getIntField(obj, name) }.getOrDefault(default)
-    }
-
-    private fun getBooleanFieldOr(obj: Any, name: String, default: Boolean): Boolean {
-        return runCatching { XposedHelpers.getBooleanField(obj, name) }.getOrDefault(default)
-    }
-
     private fun resolveLegacyCharging(drawable: Any): Boolean {
         val state = runCatching { XposedHelpers.getObjectField(drawable, "batteryState") }.getOrNull()
             ?: return false
@@ -418,11 +397,7 @@ object FlexyPixelBatteryBridge {
         }
         if (h <= 0) return 0
         val ctx = context ?: appContextRef.get()
-        val snap = FuelGaugeReader.readSnapshot(
-            context = ctx,
-            forceRefresh = false,
-            fallbackCapMax = cfg.fallbackCapacityMax
-        )
+        val snap = cfg.snapshot(ctx)
         return PixelStyleBatteryRenderer.computeWidthPx(
             heightPx = h,
             snap = snap,
@@ -451,11 +426,7 @@ object FlexyPixelBatteryBridge {
         if (bounds.isEmpty) return true
 
         val ctx = context ?: appContextRef.get()
-        val snap = FuelGaugeReader.readSnapshot(
-            context = ctx,
-            forceRefresh = false,
-            fallbackCapMax = cfg.fallbackCapacityMax
-        )
+        val snap = cfg.snapshot(ctx)
         val tint = resolveLegacyTint(drawable)
         PixelStyleBatteryRenderer.draw(
             canvas = canvas,
@@ -489,11 +460,7 @@ object FlexyPixelBatteryBridge {
         val totalH = getIntFieldOr(layoutState, "totalHeightPx", 0)
         if (totalH <= 0) return 0
         val ctx = context ?: appContextRef.get()
-        val snap = FuelGaugeReader.readSnapshot(
-            context = ctx,
-            forceRefresh = false,
-            fallbackCapMax = cfg.fallbackCapacityMax
-        )
+        val snap = cfg.snapshot(ctx)
         val charging = getBooleanFieldOr(layoutState, "isCharging", false)
         val powerSave = isPowerSave(ctx)
         val tf = resolveFlexyTypeface()
@@ -596,11 +563,7 @@ object FlexyPixelBatteryBridge {
         }
         val tint = Color.rgb(Color.red(rawTint), Color.green(rawTint), Color.blue(rawTint))
         val ctx = context ?: appContextRef.get()
-        val snap = FuelGaugeReader.readSnapshot(
-            context = ctx,
-            forceRefresh = false,
-            fallbackCapMax = cfg.fallbackCapacityMax
-        )
+        val snap = cfg.snapshot(ctx)
 
         PixelStyleBatteryRenderer.draw(
             canvas = canvas,
